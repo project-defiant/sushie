@@ -9,8 +9,10 @@ a fit.
 """
 
 from collections.abc import Sequence
+from functools import partial
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 
 from jax import Array
@@ -121,6 +123,7 @@ class LatentStats(NamedTuple):
     yty: Array
 
 
+@jax.jit
 def eigen_ld(lds: Array) -> EigenLD:
     """Eigendecompose each ancestry's LD matrix and clip negative eigenvalues to zero.
 
@@ -162,6 +165,7 @@ def init_mismatch_var(zs: Array, eig: EigenLD, rel_tol: float = 1e-6, default: f
     return jnp.clip(jnp.where(n_null > 0, null_mean, default), *MISMATCH_VAR_BOUNDS)
 
 
+@jax.jit
 def denoised_z(zs: Array, ns: Array, eig: EigenLD, mismatch_var: Array, post_mean: Array) -> Array:
     """Posterior mean of the latent in-sample z scores given the observed z scores and the fitted effects.
 
@@ -185,6 +189,7 @@ def denoised_z(zs: Array, ns: Array, eig: EigenLD, mismatch_var: Array, post_mea
     return jnp.einsum("kpi,ki->kp", eig.vectors, shrink * w + (1.0 - shrink) * eig.values * effect_proj)
 
 
+@partial(jax.jit, static_argnames=("rel_tol",))
 def latent_stats(z_latent: Array, ns: Array, eig: EigenLD, rel_tol: float = 1e-6) -> LatentStats:
     """Compute the sufficient statistics of the latent z scores for one SuShiE effect sweep.
 
@@ -209,6 +214,7 @@ def latent_stats(z_latent: Array, ns: Array, eig: EigenLD, rel_tol: float = 1e-6
     return LatentStats(Xtys=jnp.sqrt(ns) * z_latent, XtXs=XtXs, yty=yty)
 
 
+@jax.jit
 def em_update_mismatch_var(zs: Array, z_latent: Array, eig: EigenLD, mismatch_var: Array) -> Array:
     """EM update of each ancestry's mismatch variance from the latent z-score posterior.
 
