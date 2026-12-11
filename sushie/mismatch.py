@@ -18,11 +18,22 @@ from jax import Array
 
 __all__ = [
     "LD_MISMATCH_MODES",
+    "MISMATCH_VAR_BOUNDS",
     "MismatchResult",
+    "EigenLD",
+    "LatentStats",
     "check_mismatch_args",
+    "eigen_ld",
+    "init_mismatch_var",
+    "denoised_z",
+    "latent_stats",
+    "em_update_mismatch_var",
 ]
 
 LD_MISMATCH_MODES = ("none", "fixed", "mle")
+
+# lower and upper bound for the estimated mismatch variance; the upper bound stops it absorbing real signal
+MISMATCH_VAR_BOUNDS = (1e-4, 10.0)
 
 
 class MismatchResult(NamedTuple):
@@ -77,3 +88,146 @@ def check_mismatch_args(ld_mismatch: str, mismatch_var: Sequence[float] | None, 
         raise ValueError(f"The mismatch variances ({list(mismatch_var)}) must be positive.")
 
     return mismatch_var_array
+
+
+class EigenLD(NamedTuple):
+    """Define the class for the eigendecomposition of each ancestry's LD matrix.
+
+    Attributes:
+        values: The eigenvalues, with negative values clipped to zero ($k \\times p$).
+        vectors: The eigenvectors as columns ($k \\times p \\times p$).
+
+    """
+
+    values: Array
+    vectors: Array
+
+
+class LatentStats(NamedTuple):
+    """Define the class for the sufficient statistics of the latent z scores.
+
+    Under $\\tilde{z} \\sim N(\\sqrt{n} R \\beta, R)$ with unit residual variance, these replace SuShiE's
+    summary statistics for one effect sweep.
+
+    Attributes:
+        Xtys: $\\sqrt{n} \\tilde{z}$ for each ancestry ($k \\times p$).
+        XtXs: $n R$ with negative eigenvalues clipped, for each ancestry ($k \\times p \\times p$).
+        yty: $\\tilde{z}^\\top R^{+} \\tilde{z}$ for each ancestry ($k \\times 1$).
+
+    """
+
+    Xtys: Array
+    XtXs: Array
+    yty: Array
+
+
+def eigen_ld(lds: Array) -> EigenLD:
+    """Eigendecompose each ancestry's LD matrix and clip negative eigenvalues to zero.
+
+    Reference panels often give LD matrices that are not positive semi-definite; clipping removes the
+    directions with negative variance.
+
+    Args:
+        lds: The LD matrices ($k \\times p \\times p$).
+
+    Returns:
+        `EigenLD`: The clipped eigenvalues and the eigenvectors.
+
+    """
+    values, vectors = jnp.linalg.eigh(lds)
+    return EigenLD(values=jnp.clip(values, 0.0, None), vectors=vectors)
+
+
+def init_mismatch_var(zs: Array, eig: EigenLD, rel_tol: float = 1e-6, default: float = 1e-2) -> Array:
+    """Initial mismatch variance for each ancestry from the z-score mass outside the span of the LD.
+
+    In directions where the LD has (numerically) zero variance, the model reduces to $w_i \\sim N(0, v)$,
+    so the mean of $w_i^2$ there estimates $v$. Ancestries whose LD has no such directions start at
+    ``default``. The result is clipped to `MISMATCH_VAR_BOUNDS`.
+
+    Args:
+        zs: The z scores ($k \\times p$).
+        eig: The eigendecomposition of the LD matrices.
+        rel_tol: Eigenvalues at or below this fraction of the largest one count as zero.
+        default: The initial value for ancestries without zero-variance directions.
+
+    Returns:
+        `Array`: The initial mismatch variance for each ancestry ($k$).
+
+    """
+    w = jnp.einsum("kpi,kp->ki", eig.vectors, zs)
+    null = eig.values <= rel_tol * jnp.max(eig.values, axis=1, keepdims=True)
+    n_null = jnp.sum(null, axis=1)
+    null_mean = jnp.sum(jnp.where(null, w**2, 0.0), axis=1) / jnp.maximum(n_null, 1)
+    return jnp.clip(jnp.where(n_null > 0, null_mean, default), *MISMATCH_VAR_BOUNDS)
+
+
+def denoised_z(zs: Array, ns: Array, eig: EigenLD, mismatch_var: Array, post_mean: Array) -> Array:
+    """Posterior mean of the latent in-sample z scores given the observed z scores and the fitted effects.
+
+    With the z-scale effects $b = \\sqrt{n} E[\\beta]$, this is
+    $\\tilde{z} = R b + R (R + vI)^{-1} (\\hat{z} - R b)$, computed in the eigenbasis.
+
+    Args:
+        zs: The z scores ($k \\times p$).
+        ns: The sample size for each ancestry ($k \\times 1$).
+        eig: The eigendecomposition of the LD matrices.
+        mismatch_var: The mismatch variance for each ancestry ($k$).
+        post_mean: The alpha-weighted posterior effect means ($L \\times p \\times k$).
+
+    Returns:
+        `Array`: The denoised z scores ($k \\times p$).
+
+    """
+    w = jnp.einsum("kpi,kp->ki", eig.vectors, zs)
+    effect_proj = jnp.einsum("kpi,kp->ki", eig.vectors, jnp.sqrt(ns) * jnp.sum(post_mean, axis=0).T)
+    shrink = eig.values / (eig.values + mismatch_var[:, jnp.newaxis])
+    return jnp.einsum("kpi,ki->kp", eig.vectors, shrink * w + (1.0 - shrink) * eig.values * effect_proj)
+
+
+def latent_stats(z_latent: Array, ns: Array, eig: EigenLD, rel_tol: float = 1e-6) -> LatentStats:
+    """Compute the sufficient statistics of the latent z scores for one SuShiE effect sweep.
+
+    The latent z scores lie in the span of the LD, so the pseudo-inverse of the clipped LD gives
+    $y^\\top y$ and $X^\\top y$ reduces to $\\sqrt{n} \\tilde{z}$.
+
+    Args:
+        z_latent: The latent (denoised) z scores ($k \\times p$).
+        ns: The sample size for each ancestry ($k \\times 1$).
+        eig: The eigendecomposition of the LD matrices.
+        rel_tol: Eigenvalues at or below this fraction of the largest one count as zero.
+
+    Returns:
+        `LatentStats`: The sufficient statistics for each ancestry.
+
+    """
+    values = eig.values
+    w = jnp.einsum("kpi,kp->ki", eig.vectors, z_latent)
+    positive = values > rel_tol * jnp.max(values, axis=1, keepdims=True)
+    yty = jnp.sum(jnp.where(positive, w**2 / jnp.where(positive, values, 1.0), 0.0), axis=1, keepdims=True)
+    XtXs = ns[:, :, jnp.newaxis] * jnp.einsum("kpi,ki,kqi->kpq", eig.vectors, values, eig.vectors)
+    return LatentStats(Xtys=jnp.sqrt(ns) * z_latent, XtXs=XtXs, yty=yty)
+
+
+def em_update_mismatch_var(zs: Array, z_latent: Array, eig: EigenLD, mismatch_var: Array) -> Array:
+    """EM update of each ancestry's mismatch variance from the latent z-score posterior.
+
+    With $q(z) = N(\\tilde{z}, S)$ and $S = R (I + R / v)^{-1}$, the M-step is
+    $v \\leftarrow (\\lVert \\hat{z} - \\tilde{z} \\rVert^2 + \\operatorname{tr} S) / p$,
+    where $\\operatorname{tr} S = \\sum_i \\lambda_i v / (\\lambda_i + v)$. The result is clipped to
+    `MISMATCH_VAR_BOUNDS`.
+
+    Args:
+        zs: The observed z scores ($k \\times p$).
+        z_latent: The posterior mean of the latent z scores ($k \\times p$).
+        eig: The eigendecomposition of the LD matrices.
+        mismatch_var: The current mismatch variance for each ancestry ($k$).
+
+    Returns:
+        `Array`: The updated mismatch variance for each ancestry ($k$).
+
+    """
+    var = mismatch_var[:, jnp.newaxis]
+    trace = jnp.sum(eig.values * var / (eig.values + var), axis=1)
+    updated = (jnp.sum((zs - z_latent) ** 2, axis=1) + trace) / zs.shape[1]
+    return jnp.clip(updated, *MISMATCH_VAR_BOUNDS)

@@ -6,7 +6,7 @@ import pytest
 import jax
 import jax.numpy as jnp
 
-from sushie import cli, io
+from sushie import cli, io, mismatch
 from sushie.infer import SushieResult
 from sushie.infer_ss import infer_sushie_ss
 from sushie.mismatch import MismatchResult
@@ -77,13 +77,132 @@ def test_mismatch_variances_without_a_mismatch_mode_are_rejected():
         _fit(mismatch_var=[0.1, 0.1])
 
 
-@pytest.mark.parametrize(
-    ("mode", "mismatch_var"),
-    [("fixed", [0.1, 0.2]), ("mle", None), ("mle", [0.1, 0.2])],
-)
-def test_valid_mismatch_modes_are_not_implemented_on_the_interface_branch(mode, mismatch_var):
-    with pytest.raises(NotImplementedError, match=mode):
-        _fit(ld_mismatch=mode, mismatch_var=mismatch_var)
+def _ld_from_genotypes(n_ref, n_snps, decay, seed):
+    """Correlation matrix of AR(1)-correlated genotypes for n_ref people (rank-deficient when n_ref < n_snps)."""
+    key = jax.random.PRNGKey(seed)
+    idx = jnp.arange(n_snps)
+    target = decay ** jnp.abs(idx[:, None] - idx[None, :])
+    X = jax.random.normal(key, (n_ref, n_snps)) @ jnp.linalg.cholesky(target).T
+    X = (X - X.mean(0)) / X.std(0)
+    return X.T @ X / n_ref
+
+
+def _z_scores(ld, effect, n, noise_var, seed):
+    """z = sqrt(n) R b + e with e ~ N(0, R + noise_var I): the collapsed LD-mismatch model."""
+    key1, key2 = jax.random.split(jax.random.PRNGKey(seed))
+    n_snps = ld.shape[0]
+    values, vectors = jnp.linalg.eigh(ld)
+    root = vectors * jnp.sqrt(jnp.clip(values, 0, None))
+    signal = jnp.sqrt(n) * ld @ effect
+    return signal + root @ jax.random.normal(key1, (n_snps,)) + jnp.sqrt(noise_var) * jax.random.normal(key2, (n_snps,))
+
+
+def test_negative_ld_eigenvalues_are_clipped_to_zero():
+    ld = jnp.array([[1.0, 1.02], [1.02, 1.0]])
+
+    eig = mismatch.eigen_ld(ld[None])
+
+    assert jnp.all(eig.values >= 0)
+
+
+def test_latent_statistics_regress_the_latent_z_on_the_clipped_ld():
+    ld = _ld_from_genotypes(n_ref=40, n_snps=30, decay=0.7, seed=11)
+    eig = mismatch.eigen_ld(ld[None])
+    z_latent = ld @ jax.random.normal(jax.random.PRNGKey(12), (30,))
+    n = 300.0
+
+    stats = mismatch.latent_stats(z_latent[None], jnp.array([[n]]), eig)
+
+    clipped = jnp.einsum("pi,i,qi->pq", eig.vectors[0], eig.values[0], eig.vectors[0])
+    assert jnp.allclose(stats.Xtys[0], jnp.sqrt(n) * z_latent, atol=1e-8)
+    assert jnp.allclose(stats.XtXs[0], n * clipped, atol=1e-8)
+    assert jnp.allclose(stats.yty[0, 0], z_latent @ jnp.linalg.pinv(clipped, hermitian=True) @ z_latent, rtol=1e-6)
+
+
+def test_em_step_sets_the_variance_to_the_expected_squared_noise():
+    ld = _ld_from_genotypes(n_ref=40, n_snps=30, decay=0.7, seed=13)
+    eig = mismatch.eigen_ld(ld[None])
+    z = jax.random.normal(jax.random.PRNGKey(14), (30,))
+    z_latent = 0.5 * z
+    v = 0.2
+
+    updated = mismatch.em_update_mismatch_var(z[None], z_latent[None], eig, jnp.array([v]))
+
+    trace = jnp.sum(eig.values[0] * v / (eig.values[0] + v))
+    assert jnp.allclose(updated[0], (jnp.sum((z - z_latent) ** 2) + trace) / 30)
+
+
+def test_denoised_z_is_the_exact_conditional_mean_of_the_latent_z():
+    ld = _ld_from_genotypes(n_ref=40, n_snps=30, decay=0.7, seed=3)
+    z = jax.random.normal(jax.random.PRNGKey(4), (30,))
+    effect = jnp.zeros(30).at[5].set(0.2)
+    n, v = 400.0, 0.2
+    post_mean = effect[None, :, None]
+
+    denoised = mismatch.denoised_z(z[None], jnp.array([[n]]), mismatch.eigen_ld(ld[None]), jnp.array([v]), post_mean)
+
+    b_z = jnp.sqrt(n) * effect
+    expected = ld @ b_z + ld @ jnp.linalg.solve(ld + v * jnp.eye(30), z - ld @ b_z)
+    assert jnp.allclose(denoised[0], expected, atol=1e-8)
+
+
+def _mismatched_fit(**kwargs):
+    ld = _ld_from_genotypes(n_ref=2000, n_snps=150, decay=0.6, seed=5)
+    effect = jnp.zeros(150).at[40].set(0.1)
+    zs = [_z_scores(ld, effect, 5000.0, 0.5, seed) for seed in (6, 7)]
+    return infer_sushie_ss(lds=[ld, ld], zs=zs, ns=jnp.array([5000.0, 5000.0]), L=3, min_snps=100, **kwargs)
+
+
+def test_mle_mode_estimates_the_simulated_mismatch_variance():
+    result = _mismatched_fit(ld_mismatch="mle")
+
+    assert result.mismatch is not None
+    assert result.mismatch.mode == "mle"
+    assert result.mismatch.mismatch_var.shape == (2,)
+    assert jnp.all((result.mismatch.mismatch_var > 0.3) & (result.mismatch.mismatch_var < 0.8))
+
+
+def test_latent_mode_stops_when_the_effect_assignments_settle():
+    result = _mismatched_fit(ld_mismatch="mle", max_iter=500)
+
+    # elbo holds the starting -inf plus one value per iteration
+    assert result.elbo.shape[0] - 1 < 500
+
+
+def test_fixed_mode_reports_the_given_variances_and_denoised_z():
+    result = _mismatched_fit(ld_mismatch="fixed", mismatch_var=[0.4, 0.6])
+
+    assert result.mismatch is not None
+    assert result.mismatch.mode == "fixed"
+    assert jnp.allclose(result.mismatch.mismatch_var, jnp.array([0.4, 0.6]))
+    assert result.mismatch.z_denoised.shape == (2, 150)
+
+
+def test_mismatch_mode_keeps_the_residual_variance_at_one():
+    result = _mismatched_fit(ld_mismatch="mle")
+
+    assert jnp.allclose(result.priors.resid_var, 1.0)
+
+
+def test_mismatch_mode_finds_the_planted_causal_variant():
+    result = _mismatched_fit(ld_mismatch="mle")
+
+    assert int(jnp.argmax(result.pip_all)) == 40
+    assert result.cs.height > 0
+
+
+def test_a_vanishing_fixed_variance_approaches_the_standard_fit():
+    ld = _ld_from_genotypes(n_ref=2000, n_snps=120, decay=0.6, seed=8)
+    effect = jnp.zeros(120).at[30].set(0.05)
+    zs = [_z_scores(ld, effect, 20000.0, 0.0, seed) for seed in (9, 10)]
+    ns = jnp.array([20000.0, 20000.0])
+
+    standard = infer_sushie_ss(lds=[ld, ld], zs=zs, ns=ns, L=2, min_snps=100)
+    robust = infer_sushie_ss(
+        lds=[ld, ld], zs=zs, ns=ns, L=2, min_snps=100, ld_mismatch="fixed", mismatch_var=[1e-6, 1e-6]
+    )
+
+    assert jnp.allclose(robust.pip_all, standard.pip_all, atol=0.02)
 
 
 def _summary_args(**overrides):
@@ -190,3 +309,14 @@ def test_no_mismatch_table_is_written_without_a_mismatch_model(tmp_path):
 
     assert table is None
     assert not (tmp_path / "out.sushie.mismatch.tsv").exists()
+
+
+def test_mle_mode_removes_the_spurious_signal_that_mismatch_noise_creates():
+    standard = _mismatched_fit()
+    robust = _mismatched_fit(ld_mismatch="mle")
+    non_causal = jnp.arange(150) != 40
+
+    # variant 144 is unlinked to the causal variant 40 (AR(1) decay 0.6 over 104 positions)
+    assert float(jnp.max(jnp.where(non_causal, standard.pip_all, 0.0))) > 0.5
+    assert float(jnp.max(jnp.where(non_causal, robust.pip_all, 0.0))) < 0.1
+    assert float(robust.pip_all[40]) > 0.95

@@ -189,6 +189,12 @@ def infer_sushie_ss(
     n_snps = lds[0].shape[0]
 
     mismatch_var_array = mismatch.check_mismatch_args(ld_mismatch, mismatch_var, n_pop)
+    use_mismatch = ld_mismatch != "none"
+    if use_mismatch and resid_var is not None:
+        log.logger.warning(
+            f"The residual variance is fixed at 1 under the '{ld_mismatch}' LD-mismatch mode."
+            + " The specified residual prior will be ignored."
+        )
 
     if pi_array is None:
         pi_array = jnp.ones(n_snps) / float(n_snps)
@@ -295,6 +301,9 @@ def infer_sushie_ss(
     else:
         prior_adjustor = infer._PriorAdjustor(times=jnp.ones((n_pop, n_pop)), plus=jnp.zeros((n_pop, n_pop)))
 
+    if use_mismatch:
+        resid_var_array = jnp.ones(n_pop)
+
     priors = infer.Prior(
         pi=pi_array,
         resid_var=resid_var_array[:, jnp.newaxis],
@@ -312,66 +321,86 @@ def infer_sushie_ss(
 
     opt_v_func = infer._EMOptFunc() if not no_update else infer._NoopOptFunc()
 
-    if ld_mismatch != "none":
-        raise NotImplementedError(
-            f"The '{ld_mismatch}' LD-mismatch mode is not implemented yet"
-            + f" (mismatch variances: {mismatch_var_array})."
-        )
-
     # Stack once after validation so summary-stat kernels see canonical arrays.
     zs_array = jnp.stack(zs)
     lds_array = jnp.stack(lds)
-    sigma2 = ns / (ns + zs_array**2)
-    Xtys = jnp.sqrt(ns) * jnp.sqrt(sigma2) * zs_array
-    XtXs = ns[:, :, jnp.newaxis] * lds_array
+    eig: mismatch.EigenLD | None = None
+    mismatch_vars: Array | None = None
+    if use_mismatch:
+        eig = mismatch.eigen_ld(lds_array)
+        mismatch_vars = mismatch.init_mismatch_var(zs_array, eig) if mismatch_var_array is None else mismatch_var_array
 
-    elbo_tracker = jnp.array([-jnp.inf])
-    elbo_increase = True
-    decimal_digit = len(str(min_tol)) - str(min_tol).find(".") - 1
-    for o_iter in range(max_iter):
-        log.logger.debug(f"Starting optimization iteration {o_iter + 1}.")
-        prev_priors = priors
-        prev_posteriors = posteriors
-
-        priors, posteriors, elbo_cur = _update_effects_ss(
-            Xtys,
-            XtXs,
+    if eig is not None and mismatch_vars is not None:
+        priors, posteriors, elbo_tracker, elbo_increase, mismatch_vars = _fit_latent(
+            zs_array,
             ns,
+            eig,
+            mismatch_vars,
+            ld_mismatch == "mle",
             priors,
             posteriors,
             prior_adjustor,
             opt_v_func,
+            max_iter,
+            min_tol,
         )
-        elbo_last = elbo_tracker[o_iter]
-        elbo_tracker = jnp.append(elbo_tracker, elbo_cur)
-        elbo_increase = bool(jnp.logical_or(elbo_cur >= elbo_last, jnp.isclose(elbo_cur, elbo_last, atol=1e-8)))
+    else:
+        sigma2 = ns / (ns + zs_array**2)
+        Xtys = jnp.sqrt(ns) * jnp.sqrt(sigma2) * zs_array
+        XtXs = ns[:, :, jnp.newaxis] * lds_array
+        elbo_tracker = jnp.array([-jnp.inf])
+        elbo_increase = True
+        decimal_digit = len(str(min_tol)) - str(min_tol).find(".") - 1
+        for o_iter in range(max_iter):
+            log.logger.debug(f"Starting optimization iteration {o_iter + 1}.")
+            prev_priors = priors
+            prev_posteriors = posteriors
 
-        log.logger.debug(f"Iteration {o_iter + 1} finished.")
-
-        if not elbo_increase:
-            log.logger.warning(
-                f"Optimization finished after {o_iter + 1} iterations."
-                + f" ELBO decreased. Final ELBO score: {elbo_cur}. Return last iteration's results."
-                + " It can be precision issue,"
-                + " and adding 'import jax; jax.config.update('jax_enable_x64', True)' may fix it."
-                + " If this issue keeps rising for many genes, contact the developers."
+            priors, posteriors, elbo_cur = _update_effects_ss(
+                Xtys,
+                XtXs,
+                ns,
+                ns,
+                jnp.zeros((n_pop, 1)),
+                priors,
+                posteriors,
+                prior_adjustor,
+                opt_v_func,
+                False,
             )
-            priors = prev_priors
-            posteriors = prev_posteriors
-            break
+            elbo_last = elbo_tracker[o_iter]
+            elbo_tracker = jnp.append(elbo_tracker, elbo_cur)
+            elbo_increase = bool(jnp.logical_or(elbo_cur >= elbo_last, jnp.isclose(elbo_cur, elbo_last, atol=1e-8)))
 
-        if jnp.abs(elbo_cur - elbo_last) < min_tol:
-            log.logger.info(
-                f"Optimization concludes after {o_iter + 1} iterations. Final ELBO score: {elbo_cur:.{decimal_digit}f}."
-                + f" Reach minimum tolerance threshold {min_tol}.",
-            )
-            break
+            log.logger.debug(f"Iteration {o_iter + 1} finished.")
 
-        if o_iter + 1 == max_iter:
-            log.logger.info(
-                f"Optimization concludes after {o_iter + 1} iterations. Final ELBO score: {elbo_cur:.{decimal_digit}f}."
-                + f" Reach maximum iteration threshold {max_iter}.",
-            )
+            if not elbo_increase:
+                log.logger.warning(
+                    f"Optimization finished after {o_iter + 1} iterations."
+                    + f" ELBO decreased. Final ELBO score: {elbo_cur}. Return last iteration's results."
+                    + " It can be precision issue,"
+                    + " and adding 'import jax; jax.config.update('jax_enable_x64', True)' may fix it."
+                    + " If this issue keeps rising for many genes, contact the developers."
+                )
+                priors = prev_priors
+                posteriors = prev_posteriors
+                break
+
+            if jnp.abs(elbo_cur - elbo_last) < min_tol:
+                log.logger.info(
+                    f"Optimization concludes after {o_iter + 1} iterations."
+                    + f" Final ELBO score: {elbo_cur:.{decimal_digit}f}."
+                    + f" Reach minimum tolerance threshold {min_tol}.",
+                )
+                break
+
+            if o_iter + 1 == max_iter:
+                log.logger.info(
+                    f"Optimization concludes after {o_iter + 1} iterations."
+                    + f" Final ELBO score: {elbo_cur:.{decimal_digit}f}."
+                    + f" Reach maximum iteration threshold {max_iter}.",
+                )
+                break
 
     l_order = jnp.arange(L)
     if not no_reorder:
@@ -393,6 +422,20 @@ def infer_sushie_ss(
         seed,
     )
 
+    mismatch_result = None
+    if eig is not None and mismatch_vars is not None:
+        upper = mismatch.MISMATCH_VAR_BOUNDS[1]
+        if ld_mismatch == "mle" and bool(jnp.any(mismatch_vars >= upper * (1 - 1e-3))):
+            log.logger.warning(
+                f"The estimated LD-mismatch variance reached its upper bound ({upper}) for at least one ancestry."
+                + " The LD panel may not represent the GWAS sample at this locus."
+            )
+        mismatch_result = mismatch.MismatchResult(
+            mode=ld_mismatch,
+            mismatch_var=mismatch_vars,
+            z_denoised=mismatch.denoised_z(zs_array, ns, eig, mismatch_vars, posteriors.post_mean),
+        )
+
     log.logger.debug("Inference and credible set computation complete. Beginning to write results.")
 
     return infer.SushieResult(
@@ -406,18 +449,86 @@ def infer_sushie_ss(
         elbo_tracker,
         elbo_increase,
         l_order,
+        mismatch_result,
     )
+
+
+def _fit_latent(
+    zs: Array,
+    ns: Array,
+    eig: mismatch.EigenLD,
+    mismatch_var: Array,
+    estimate: bool,
+    priors: infer.Prior,
+    posteriors: infer.Posterior,
+    prior_adjustor: infer._PriorAdjustor,
+    opt_v_func: infer._AbstractOptFunc,
+    max_iter: int,
+    min_tol: float,
+) -> tuple[infer.Prior, infer.Posterior, Array, bool, Array]:
+    """Fit SuShiE under the latent z-score LD-mismatch model (the RSparsePro scheme).
+
+    Each iteration:
+
+    1. Update the latent z scores to their posterior mean given the current effects.
+    2. With ``estimate``, update the mismatch variances by the EM step.
+    3. Run one SuShiE effect sweep on the latent z scores with unit residual variance.
+    4. Stop when the largest change in the effect assignments (alpha) is below ``min_tol``.
+
+    The data change every iteration, so the ELBO is recorded for reference but does not decide convergence.
+    """
+    n_pop, n_snps = zs.shape
+    n_obs = jnp.full((n_pop, 1), float(n_snps))
+    no_log_det = jnp.zeros((n_pop, 1))
+    elbo_tracker = jnp.array([-jnp.inf])
+    prev_alpha = posteriors.alpha
+    for o_iter in range(max_iter):
+        z_latent = mismatch.denoised_z(zs, ns, eig, mismatch_var, posteriors.post_mean)
+        if estimate:
+            mismatch_var = mismatch.em_update_mismatch_var(zs, z_latent, eig, mismatch_var)
+        Xtys, XtXs, yty = mismatch.latent_stats(z_latent, ns, eig)
+        priors, posteriors, elbo_cur = _update_effects_ss(
+            Xtys,
+            XtXs,
+            yty,
+            n_obs,
+            no_log_det,
+            priors,
+            posteriors,
+            prior_adjustor,
+            opt_v_func,
+            True,
+        )
+        elbo_tracker = jnp.append(elbo_tracker, elbo_cur)
+        alpha_change = float(jnp.max(jnp.abs(posteriors.alpha - prev_alpha)))
+        prev_alpha = posteriors.alpha
+        if o_iter > 0 and alpha_change < min_tol:
+            log.logger.info(
+                f"Optimization concludes after {o_iter + 1} iterations."
+                + f" The largest change in alpha is below the minimum tolerance threshold {min_tol}."
+            )
+            break
+        if o_iter + 1 == max_iter:
+            log.logger.info(
+                f"Optimization concludes after {o_iter + 1} iterations. Reach maximum iteration threshold {max_iter}."
+            )
+
+    elbo_increase = bool(jnp.all(jnp.diff(elbo_tracker[1:]) >= -1e-8))
+    return priors, posteriors, elbo_tracker, elbo_increase, mismatch_var
 
 
 @eqx.filter_jit
 def _update_effects_ss(
     Xtys: Array,
     XtXs: Array,
-    ns: Array,
+    yty: Array,
+    n_obs: Array,
+    log_det: Array,
     priors: infer.Prior,
     posteriors: infer.Posterior,
     prior_adjustor: infer._PriorAdjustor,
     opt_v_func: infer._AbstractOptFunc,
+    fix_resid_var: bool,
 ) -> tuple[infer.Prior, infer.Posterior, Array]:
     l_dim, n_snps, n_pop = posteriors.post_mean.shape
 
@@ -444,11 +555,12 @@ def _update_effects_ss(
     # from lxpxkxk to lxpxk (get the diagonal), then become kxpxl
     tr_bsq_s = jnp.diagonal(posteriors.post_mean_sq, axis1=2, axis2=3).T
 
-    exp_ll = jnp.sum(_eloglike_ss(Xtys, XtXs, ns, tr_b_s, tr_bsq_s, priors.resid_var))
-    sigma2 = _erss_ss(Xtys, XtXs, ns, tr_b_s, tr_bsq_s)[:, jnp.newaxis] / ns
+    exp_ll = jnp.sum(_eloglike_ss(Xtys, XtXs, yty, n_obs, log_det, tr_b_s, tr_bsq_s, priors.resid_var))
     kl_divs = jnp.sum(posteriors.kl)
     elbo_score = exp_ll - kl_divs
-    priors = priors._replace(resid_var=sigma2)
+    if not fix_resid_var:
+        sigma2 = _erss_ss(Xtys, XtXs, yty, tr_b_s, tr_bsq_s)[:, jnp.newaxis] / n_obs
+        priors = priors._replace(resid_var=sigma2)
 
     return priors, posteriors, elbo_score
 
@@ -509,22 +621,25 @@ def _ssr_ss(
 def _eloglike_ss(
     Xtys: Array,
     XtXs: Array,
-    ns: Array,
+    yty: Array,
+    n_obs: Array,
+    log_det: Array,
     beta: Array,
     beta_sq: Array,
     sigma_sq: Array,
 ) -> Array:
-    norm_term = -(0.5 * ns) * jnp.log(2 * jnp.pi * sigma_sq)
-    quad_term = -(0.5 / sigma_sq) * _erss_ss(Xtys, XtXs, ns, beta, beta_sq)[:, jnp.newaxis]
+    # n_obs is N (standard) or p (LD mismatch); log_det is log|R + vI| under LD mismatch, otherwise zero
+    norm_term = -(0.5 * n_obs) * jnp.log(2 * jnp.pi * sigma_sq) - 0.5 * log_det
+    quad_term = -(0.5 / sigma_sq) * _erss_ss(Xtys, XtXs, yty, beta, beta_sq)[:, jnp.newaxis]
     return norm_term + quad_term
 
 
-def _erss_ss(Xtys: Array, XtXs: Array, ns: Array, beta: Array, beta_sq: Array) -> Array:
+def _erss_ss(Xtys: Array, XtXs: Array, yty: Array, beta: Array, beta_sq: Array) -> Array:
 
     # beta is kxpxl
     ebeta = jnp.sum(beta, axis=2)
-    # N, ns is k by 1
-    term_1 = jnp.squeeze(ns)
+    # y'y, k by 1: N for standardized phenotypes, z'(R + vI)^{-1}z under LD mismatch
+    term_1 = jnp.squeeze(yty)
     # -2 * E(beta)(Xty)
     # ebeta is kxp, and Xtys is kxp, multiply them still kxp, and sum over p, so it's k
     term_2 = -2 * jnp.sum(ebeta * Xtys, axis=1)
