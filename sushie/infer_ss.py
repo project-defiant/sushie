@@ -11,7 +11,7 @@ import jax.numpy as jnp
 from jax import Array, lax
 from jax.typing import ArrayLike
 
-from . import infer, log, utils
+from . import infer, log, mismatch, utils
 
 
 __all__ = [
@@ -47,6 +47,8 @@ def infer_sushie_ss(
     min_snps: int = 100,
     no_reorder: bool = False,
     seed: int = 12345,
+    ld_mismatch: str = "none",
+    mismatch_var: utils.ListFloatOrNone = None,
 ) -> infer.SushieResult:
     """The main inference function for running SuShiE.
 
@@ -75,10 +77,16 @@ def infer_sushie_ss(
         no_reorder: Do not re-order single effects based on Frobenius norm of effect size covariance prior.
             Default is to re-order.
         seed: The randomization seed for selecting SNPs in the credible set to compute purity. Default is $12345$.
+        ld_mismatch: The LD-mismatch model for out-of-sample LD (see [model description](../model.md)).
+            ``none`` treats the LD matrices as exact, ``fixed`` uses the given mismatch variances,
+            and ``mle`` estimates them. Default is ``none``.
+        mismatch_var: The mismatch variance for each ancestry ($v_a$). Required for ``fixed``,
+            the initial value for ``mle``. Default is ``None``.
 
     Returns:
         `SushieResult`: A SuShiE result object that contains prior (`Prior`),
-        posterior (`Posterior`), ``cs``, ``pip``, ``elbo``, and ``elbo_increase``.
+        posterior (`Posterior`), ``cs``, ``pip``, ``elbo``, ``elbo_increase``,
+        and the LD-mismatch diagnostics (`MismatchResult`) when an LD-mismatch mode is set.
 
     Example:
         Basic usage with two-ancestry summary statistics:
@@ -179,6 +187,8 @@ def infer_sushie_ss(
         raise ValueError("The minimum number of SNPs to fine-map is invalid. Choose a positive integer.")
 
     n_snps = lds[0].shape[0]
+
+    mismatch_var_array = mismatch.check_mismatch_args(ld_mismatch, mismatch_var, n_pop)
 
     if pi_array is None:
         pi_array = jnp.ones(n_snps) / float(n_snps)
@@ -301,6 +311,12 @@ def infer_sushie_ss(
     )
 
     opt_v_func = infer._EMOptFunc() if not no_update else infer._NoopOptFunc()
+
+    if ld_mismatch != "none":
+        raise NotImplementedError(
+            f"The '{ld_mismatch}' LD-mismatch mode is not implemented yet"
+            + f" (mismatch variances: {mismatch_var_array})."
+        )
 
     # Stack once after validation so summary-stat kernels see canonical arrays.
     zs_array = jnp.stack(zs)

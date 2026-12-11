@@ -6,3 +6,9 @@ Fine-mapping from summary statistics and linkage disequilibrium matrices.
     options:
       members:
         - infer_sushie_ss
+
+::: sushie.mismatch
+    options:
+      members:
+        - MismatchResult
+        - check_mismatch_args

@@ -27,6 +27,29 @@ $$\text{PIP}_j = 1 - \prod_{l=1}^L(1 - \alpha_{l, j})$$
 
 For more details on the mathematical derivation and algorithm, see our [Nature Genetics paper](https://www.nature.com/articles/s41588-025-02262-7).
 
+## LD mismatch for summary statistics {#ld-mismatch}
+
+Summary-level SuShiE replaces each genotype matrix with the z scores $\hat{z}_i$ and an LD matrix $R_i$, which
+usually comes from an external reference panel rather than the GWAS sample. When the panel does not match the
+sample, the z scores carry signal that $R_i$ cannot explain, and fine-mapping can report spurious credible sets.
+Following the latent z-score layer of RSparsePro[^2], the LD-mismatch model (`--ld-mismatch`, or `ld_mismatch=` in
+Python) adds isotropic mismatch noise with an ancestry-specific variance $v_i$:
+
+$$
+\begin{aligned}
+\hat{z}_i \mid z_i &\sim \mathcal{N}(z_i, v_i I_p) \\
+z_i \mid b_i &\sim \mathcal{N}(R_i b_i, R_i) \\
+\Rightarrow \quad \hat{z}_i \mid b_i &\sim \mathcal{N}(R_i b_i, R_i + v_i I_p)
+\end{aligned}
+$$
+
+where $b_i$ is the effect vector on the z-score scale. Setting $v_i = 0$ recovers the standard summary-level model.
+The shared causal indicators $\gamma_l$ and the effect-size covariance $C_l$ are unchanged, so $\rho$ is still
+estimated across ancestries. The mismatch variances are given per ancestry (`fixed`) or estimated (`mle`), and each
+fit reports them together with the inferred denoised z scores (see [LD-mismatch output](files.md#ld-mismatch)).
+
 ## Reference
 
 [^1]: Wang, G., Sarkar, A., Carbonetto, P. and Stephens, M. (2020), A simple new approach to variable selection in regression, with application to genetic fine mapping. J. R. Stat. Soc. B, 82: 1273-1300. <https://doi.org/10.1111/rssb.12388>
+
+[^2]: Zhang, W., Lu, T., Sladek, R., Dupuis, J. and Lettre, G. (2026), Robust fine-mapping in the presence of linkage disequilibrium mismatch. Nat. Genet. <https://doi.org/10.1038/s41588-026-02780-y>

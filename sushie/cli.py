@@ -20,7 +20,7 @@ from scipy.stats import norm
 
 from jax import Array, config, random
 
-from . import infer, infer_ss, io, log, utils
+from . import infer, infer_ss, io, log, mismatch, utils
 
 
 # Filter ABSL and JAX warnings that clutter output (must be before JAX import)
@@ -869,6 +869,11 @@ def parameter_check_ss(
             "The LD adjustment parameter has to be greater than 0 and less than 0.1."
             + " Choose a valid number using --ld-adjust."
         )
+
+    try:
+        mismatch.check_mismatch_args(args.ld_mismatch, args.mismatch_var, n_pop)
+    except ValueError as err:
+        raise ValueError(f"{err} Specify valid values using --ld-mismatch and --mismatch-var.") from err
 
     if args.cv:
         log.logger.debug(
@@ -1862,6 +1867,7 @@ def sushie_wrapper_ss(
         for idx in range(n_pop):
             resid_var = None if args.resid_var is None else [args.resid_var[idx]]
             effect_var = None if args.effect_var is None else [args.effect_var[idx]]
+            mismatch_var = None if args.mismatch_var is None else [args.mismatch_var[idx]]
 
             log.logger.info(
                 f"Start fine-mapping using SuSiE on ancestry {idx + 1} with {args.L} effects"
@@ -1887,6 +1893,8 @@ def sushie_wrapper_ss(
                 min_snps=args.min_snps,
                 no_reorder=args.no_reorder,
                 seed=args.seed,
+                ld_mismatch=args.ld_mismatch,
+                mismatch_var=mismatch_var,
             )
             single_pip_all.append(tmp_result.pip_all[:, jnp.newaxis])
             single_pip_cs.append(tmp_result.pip_cs[:, jnp.newaxis])
@@ -1917,6 +1925,8 @@ def sushie_wrapper_ss(
             min_snps=args.min_snps,
             no_reorder=args.no_reorder,
             seed=args.seed,
+            ld_mismatch=args.ld_mismatch,
+            mismatch_var=args.mismatch_var,
         )
         result.append(tmp_result)
 
@@ -1942,6 +1952,8 @@ def sushie_wrapper_ss(
 
     if not meta:
         io.output_corr(result, output, args.trait, args.compress)
+
+    io.output_mismatch(result, output, args.trait, args.compress)
 
     return None
 
@@ -2502,6 +2514,30 @@ def build_finemap_parser(subp):
         help=_help(
             "The adjusting number to LD diagonal to ensure the positive definiteness.",
             " It has to be positive integer number between 0 and 0.1. Default is 0.",
+        ),
+    )
+
+    finemap.add_argument(
+        "--ld-mismatch",
+        default="none",
+        choices=mismatch.LD_MISMATCH_MODES,
+        type=str,
+        help=_help(
+            "The LD-mismatch model for summary-level fine-mapping with out-of-sample LD.",
+            " 'none' treats the LD matrices as exact, 'fixed' uses the variances in --mismatch-var,",
+            " and 'mle' estimates them. Default is none.",
+        ),
+    )
+
+    finemap.add_argument(
+        "--mismatch-var",
+        nargs="+",
+        default=None,
+        type=float,
+        help=_help(
+            "The LD-mismatch variance for each ancestry. Required for '--ld-mismatch fixed',",
+            " the initial value for '--ld-mismatch mle'.",
+            " Values have to be positive. Use 'space' to separate ancestries if more than two.",
         ),
     )
 

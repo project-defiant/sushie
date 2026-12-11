@@ -1,6 +1,6 @@
 # Output files
 
-The output files consist of eight types:
+The output files consist of nine types:
 
 1.  `*.log`
 2.  `*.cs.tsv`
@@ -10,6 +10,7 @@ The output files consist of eight types:
 6.  `*.her.tsv`
 7.  `*.cv.tsv`
 8.  `*.all.results.npy`
+9.  `*.mismatch.tsv`
 
 Users can output them as compressed files by specifying `--compress`
 
@@ -119,6 +120,20 @@ estimated effect size covariance matrix for each output credible set
 | ancestry1_est_var | Float | 1.34 | The inferred effect size variance (the posterior estimate for $\sigma^2_{i,b}$ in the [model](model.md)) for ancestry 1. It depends on the number of ancestry. One estimate for each credible set. |
 | ancestry1_ancestry2_est_covar | Float | 2.56 | The inferred effect size covariance between ancestry 1 and ancestry 2. It depends on the number of pairs of ancestries. One estimate for each credible set. |
 | ancestry1_ancestry2_est_corr | Float | 0.8 | The inferred effect size correlation (the posterior estimate for $\rho$ in the [model](model.md)) between ancestry 1 and ancestry 2. It depends on the number of pairs of ancestries. One estimate for each credible set. |
+
+## LD mismatch
+
+Summary-level fine-mapping with an LD-mismatch mode (`--ld-mismatch fixed` or `--ld-mismatch mle`) outputs a
+`*.mismatch.tsv` file with the mismatch variance for each ancestry (see [LD mismatch](model.md#ld-mismatch)).
+Without an LD-mismatch mode, no file is written. The inferred denoised z scores are part of the
+[NumPy results](#numpy-results).
+
+| Column | Type | Examples | Notes |
+|----|----|----|----|
+| trait | String | GeneABC | The trait, tissue, or gene name. |
+| ancestry | Integer | 1, 2 | The ancestry index, in the order of `--gwas`. |
+| mode | String | fixed, mle | The LD-mismatch mode used for the fit. |
+| mismatch_var | Float | 0.05 | The mismatch variance ($v_i$ in the [model](model.md#ld-mismatch)). With `mle`, the estimate; with `fixed`, the value in `--mismatch-var`. |
 
 ## Heritability
 

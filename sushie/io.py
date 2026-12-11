@@ -30,6 +30,7 @@ __all__ = [
     "output_weights",
     "output_her",
     "output_corr",
+    "output_mismatch",
     "output_cv",
     "output_numpy",
 ]
@@ -753,6 +754,49 @@ def output_corr(
     corr.write_csv(file_name, separator="\t", compression="gzip" if compress else "uncompressed")
 
     return corr
+
+
+def output_mismatch(
+    result: list[infer.SushieResult],
+    output: str,
+    trait: str,
+    compress: bool,
+) -> pl.DataFrame | None:
+    """Output the LD-mismatch variance file ``*mismatch.tsv``
+        (see [LD-mismatch output](../files.md#ld-mismatch)).
+
+    A joint fit lists each of its ancestries; per-ancestry (meta) fits are numbered by their position.
+
+    Args:
+        result: The sushie inference result.
+        output: The output file prefix.
+        trait: The trait name better for post-hoc analysis index.
+        compress: The indicator whether to compress the output files.
+
+    Returns:
+        `pl.DataFrame | None`: A data frame that outputs to the ``*mismatch.tsv`` file,
+            or ``None`` when no fit used an LD-mismatch mode.
+
+    """
+    rows = []
+    for idx, res in enumerate(result):
+        if res.mismatch is None:
+            continue
+        variances = np.asarray(res.mismatch.mismatch_var).tolist()
+        first = idx + 1 if len(result) > 1 else 1
+        rows.extend(
+            {"trait": trait, "ancestry": first + jdx, "mode": res.mismatch.mode, "mismatch_var": float(v)}
+            for jdx, v in enumerate(variances)
+        )
+
+    if not rows:
+        return None
+
+    mismatch_df = pl.DataFrame(rows)
+    file_name = f"{output}.mismatch.tsv.gz" if compress else f"{output}.mismatch.tsv"
+    mismatch_df.write_csv(file_name, separator="\t", compression="gzip" if compress else "uncompressed")
+
+    return mismatch_df
 
 
 def output_cv(
