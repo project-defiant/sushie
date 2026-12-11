@@ -9,8 +9,10 @@ a fit.
 """
 
 from collections.abc import Sequence
+from functools import partial
 from typing import NamedTuple
 
+import jax
 import jax.numpy as jnp
 
 from jax import Array, lax
@@ -124,6 +126,7 @@ class CollapsedStats(NamedTuple):
     log_det: Array
 
 
+@jax.jit
 def eigen_ld(lds: Array) -> EigenLD:
     """Eigendecompose each ancestry's LD matrix and clip negative eigenvalues to zero.
 
@@ -141,6 +144,7 @@ def eigen_ld(lds: Array) -> EigenLD:
     return EigenLD(values=jnp.clip(values, 0.0, None), vectors=vectors)
 
 
+@jax.jit
 def collapsed_stats(zs: Array, ns: Array, eig: EigenLD, mismatch_var: Array) -> CollapsedStats:
     """Compute the sufficient statistics of the collapsed LD-mismatch model.
 
@@ -196,6 +200,7 @@ def init_mismatch_var(zs: Array, eig: EigenLD, rel_tol: float = 1e-6, default: f
     return jnp.clip(jnp.where(n_null > 0, null_mean, default), *MISMATCH_VAR_BOUNDS)
 
 
+@jax.jit
 def expected_residual_sq(zs: Array, ns: Array, eig: EigenLD, post_mean: Array, post_mean_sq: Array) -> Array:
     """Expected squared residual of the z scores in each eigendirection under the variational posterior.
 
@@ -222,6 +227,7 @@ def expected_residual_sq(zs: Array, ns: Array, eig: EigenLD, post_mean: Array, p
     return (w - jnp.sqrt(ns) * eig.values * mean_proj) ** 2 + ns * eig.values**2 * proj_var
 
 
+@partial(jax.jit, static_argnames=("n_steps",))
 def update_mismatch_var(mismatch_var: Array, eig: EigenLD, resid_sq: Array, n_steps: int = 60) -> Array:
     """Update each ancestry's mismatch variance to increase the ELBO.
 
@@ -261,6 +267,7 @@ def update_mismatch_var(mismatch_var: Array, eig: EigenLD, resid_sq: Array, n_st
     return jnp.where(objective(candidate) >= objective(mismatch_var), candidate, mismatch_var)
 
 
+@jax.jit
 def denoised_z(zs: Array, ns: Array, eig: EigenLD, mismatch_var: Array, post_mean: Array) -> Array:
     """Posterior mean of the latent in-sample z scores given the observed z scores and the fitted effects.
 
