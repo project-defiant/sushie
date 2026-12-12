@@ -64,6 +64,23 @@ Use `--no-update` to disable prior updates during inference:
 - For faster runtime on large datasets
 - When empirical Bayes updates cause convergence issues
 
+### When should I use `--ld-mismatch` instead of `--ld-adjust`?
+
+Both are for summary-level fine-mapping with LD from a reference panel rather than from the GWAS samples.
+
+- `--ld-adjust` adds a small number to the LD diagonal. It makes the LD positive definite and is a cheap,
+  fixed regularisation.
+- `--ld-mismatch mle` models the disagreement between the z scores and the LD as noise with a variance estimated
+  for each ancestry (see [LD mismatch](model.md#ld-mismatch)). When the LD matches, the estimate is close to zero
+  and results equal those without it.
+
+In simulations with 1000 Genomes genotypes as the truth and Pan-UK Biobank LD as the reference, `--ld-mismatch mle`
+removed most spurious credible sets caused by a few erroneous z scores (for example allele flips or variants
+missing from the summary statistics) and by small reference panels, where `--ld-adjust` helped less. Under the
+natural difference between the two resources the two options performed similarly. Neither detects mismatch that
+comes from using the LD of a different ancestry, so use a reference panel of the matching ancestry. PIPs from
+out-of-sample LD remain somewhat overconfident with either option.
+
 ## Output Files
 
 ### What is a credible set?
