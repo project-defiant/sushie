@@ -433,6 +433,16 @@ cd ./data/
 sushie finemap --summary --gwas EUR.gwas AFR.gwas --ld EUR.ld AFR.ld --sample-size 489 639 --ld-adjust 1e-3 --output ./test_result
 ```
 
+#### 7. My LD comes from an external reference panel that may not match my GWAS samples
+
+``` bash
+cd ./data/
+sushie finemap --summary --gwas EUR.gwas AFR.gwas --ld EUR.ld AFR.ld --sample-size 489 639 --ld-mismatch mle --output ./test_result
+```
+
+The [LD-mismatch model](model.md#ld-mismatch) estimates a mismatch variance for each ancestry and writes it to
+`test_result.sushie.mismatch.tsv`. To fix the variances instead, use `--ld-mismatch fixed --mismatch-var 0.05 0.1`.
+
 ## Parameters
 
 | Parameter | Type | Default | Example | Notes |
