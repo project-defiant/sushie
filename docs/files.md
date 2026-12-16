@@ -125,8 +125,12 @@ estimated effect size covariance matrix for each output credible set
 
 Summary-level fine-mapping with an LD-mismatch mode (`--ld-mismatch fixed` or `--ld-mismatch estimate`) outputs a
 `*.mismatch.tsv` file with the mismatch variance for each ancestry (see [LD mismatch](model.md#ld-mismatch)).
-Without an LD-mismatch mode, no file is written. The inferred denoised z scores are part of the
-[NumPy results](#numpy-results).
+Without an LD-mismatch mode, no file is written.
+
+The inferred denoised z scores are not written to a file. In Python, `infer_sushie_ss(..., ld_mismatch="estimate")`
+returns them as `result.mismatch.z_denoised`, an array with one row per ancestry and one column per variant, in
+the order of the input z scores. They are the posterior mean of the in-sample z scores given the fitted effects,
+so they depend on the fit and are not a replacement for the GWAS summary statistics.
 
 | Column | Type | Examples | Notes |
 |----|----|----|----|
