@@ -156,6 +156,12 @@ def infer_sushie_ss(
     if zs[0].shape[0] != lds[0].shape[0]:
         raise ValueError("Z scores do not have the same number of SNPs as the LD matrices. Check your input.")
 
+    if not bool(jnp.all(jnp.isfinite(ns) & (ns > 0))):
+        raise ValueError(f"Sample sizes ({ns.ravel().tolist()}) must be positive and finite. Check your input.")
+
+    if not all(bool(jnp.all(jnp.isfinite(z))) for z in zs):
+        raise ValueError("Z scores contain missing or infinite values. Check your input.")
+
     if L <= 0:
         raise ValueError(f"Inferred L ({L}) is invalid, choose a positive L.")
 

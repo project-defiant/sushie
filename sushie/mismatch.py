@@ -17,6 +17,8 @@ import jax.numpy as jnp
 
 from jax import Array, lax
 
+from . import log
+
 
 __all__ = [
     "LD_MISMATCH_MODES",
@@ -57,7 +59,8 @@ class MismatchResult(NamedTuple):
 def check_mismatch_args(ld_mismatch: str, mismatch_var: Sequence[float] | None, n_pop: int) -> Array | None:
     """Validate the LD-mismatch arguments and return the mismatch variances as an array.
 
-    In ``fixed`` mode the variances are used as given; in ``mle`` mode they are optional initial values.
+    In ``fixed`` mode the variances are used as given; in ``mle`` mode they are optional initial values,
+    clipped to `MISMATCH_VAR_BOUNDS`.
 
     Args:
         ld_mismatch: The LD-mismatch mode, one of ``none``, ``fixed`` or ``mle``.
@@ -87,8 +90,16 @@ def check_mismatch_args(ld_mismatch: str, mismatch_var: Sequence[float] | None, 
         )
 
     mismatch_var_array = jnp.array([float(v) for v in mismatch_var])
-    if jnp.any(mismatch_var_array <= 0):
-        raise ValueError(f"The mismatch variances ({list(mismatch_var)}) must be positive.")
+    if not bool(jnp.all(jnp.isfinite(mismatch_var_array) & (mismatch_var_array > 0))):
+        raise ValueError(f"The mismatch variances ({list(mismatch_var)}) must be positive and finite.")
+
+    lower, upper = MISMATCH_VAR_BOUNDS
+    if ld_mismatch == "mle" and bool(jnp.any((mismatch_var_array < lower) | (mismatch_var_array > upper))):
+        log.logger.warning(
+            f"The initial mismatch variances ({list(mismatch_var)}) lie outside the search interval"
+            + f" [{lower}, {upper}] and are clipped to it."
+        )
+        mismatch_var_array = jnp.clip(mismatch_var_array, lower, upper)
 
     return mismatch_var_array
 

@@ -67,9 +67,48 @@ def test_mismatch_variances_with_the_wrong_ancestry_count_are_rejected():
         _fit(ld_mismatch="fixed", mismatch_var=[0.1])
 
 
-def test_non_positive_mismatch_variances_are_rejected():
-    with pytest.raises(ValueError, match="must be positive"):
-        _fit(ld_mismatch="mle", mismatch_var=[0.1, 0.0])
+@pytest.mark.parametrize("mode", ["fixed", "mle"])
+@pytest.mark.parametrize("bad", [0.0, -0.1, float("nan"), float("inf")])
+def test_non_positive_or_non_finite_mismatch_variances_are_rejected(mode, bad):
+    with pytest.raises(ValueError, match="must be positive and finite"):
+        _fit(ld_mismatch=mode, mismatch_var=[0.1, bad])
+
+
+@pytest.mark.parametrize(("initial", "clipped"), [(1e-9, 1e-4), (24.0, 10.0)])
+def test_initial_variances_outside_the_search_interval_are_clipped(monkeypatch, initial, clipped):
+    warnings = []
+    monkeypatch.setattr(mismatch.log.logger, "warning", warnings.append)
+
+    variances = mismatch.check_mismatch_args("mle", [initial, 0.5], n_pop=2)
+
+    assert variances is not None
+    assert jnp.allclose(variances, jnp.array([clipped, 0.5]))
+    assert len(warnings) == 1
+    assert "outside the search interval [0.0001, 10.0] and are clipped" in warnings[0]
+
+
+def test_fixed_variances_outside_the_search_interval_are_used_as_given():
+    variances = mismatch.check_mismatch_args("fixed", [1e-9, 24.0], n_pop=2)
+
+    assert variances is not None
+    assert jnp.allclose(variances, jnp.array([1e-9, 24.0]))
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_non_finite_z_scores_are_rejected(bad):
+    lds, zs, ns = _two_ancestry_inputs()
+    zs[1] = zs[1].at[2].set(bad)
+
+    with pytest.raises(ValueError, match="Z scores contain missing or infinite values"):
+        infer_sushie_ss(lds=lds, zs=zs, ns=ns, L=1, min_snps=4)
+
+
+@pytest.mark.parametrize("bad", [0.0, -10.0, float("nan")])
+def test_non_positive_sample_sizes_are_rejected(bad):
+    lds, zs, _ = _two_ancestry_inputs()
+
+    with pytest.raises(ValueError, match="Sample sizes .* must be positive and finite"):
+        infer_sushie_ss(lds=lds, zs=zs, ns=jnp.array([200.0, bad]), L=1, min_snps=4)
 
 
 def test_mismatch_variances_without_a_mismatch_mode_are_rejected():
