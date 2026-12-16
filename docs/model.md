@@ -32,8 +32,9 @@ For more details on the mathematical derivation and algorithm, see our [Nature G
 Summary-level SuShiE replaces each genotype matrix with the z scores $\hat{z}_i$ and an LD matrix $R_i$, which
 usually comes from an external reference panel rather than the GWAS sample. When the panel does not match the
 sample, the z scores carry signal that $R_i$ cannot explain, and fine-mapping can report spurious credible sets.
-Following the latent z-score layer of RSparsePro[^2], the LD-mismatch model (`--ld-mismatch`, or `ld_mismatch=` in
-Python) adds isotropic mismatch noise with an ancestry-specific variance $v_i$:
+The LD-mismatch model (`--ld-mismatch`, or `ld_mismatch=` in Python) borrows the latent z-score layer of
+RSparsePro[^2]. It treats the observed z scores as latent in-sample z scores plus isotropic noise with an
+ancestry-specific variance $v_i$:
 
 $$
 \begin{aligned}
@@ -43,15 +44,34 @@ z_i \mid b_i &\sim \mathcal{N}(R_i b_i, R_i) \\
 \end{aligned}
 $$
 
-where $b_i$ is the effect vector on the z-score scale. Setting $v_i = 0$ recovers the standard summary-level model.
-The shared causal indicators $\gamma_l$ and the effect-size covariance $C_l$ are unchanged, so $\rho$ is still
-estimated across ancestries. The mismatch variances are given per ancestry (`fixed`) or estimated (`estimate`), and each
-fit reports them together with the inferred denoised z scores (see [LD-mismatch output](files.md#ld-mismatch)).
+where $b_i$ is the effect vector on the z-score scale. The shared causal indicators $\gamma_l$ and the effect-size
+covariance $C_l$ are unchanged, so $\rho$ is still estimated across ancestries.
 
-Under an LD-mismatch mode, the `elbo` trace in the result is the effect-model objective evaluated at the posterior
-mean of the latent z scores. It leaves out the likelihood of the observed z scores and the uncertainty in the latent
-z scores, so it is not a bound on the likelihood of the data and need not increase. The fit stops when the effect
-assignments, the latent z scores and the mismatch variances stop changing.
+SuShiE fits this model with a variational scheme of its own. Each iteration replaces the latent z scores with
+their posterior mean given the current effects,
+$\tilde{z}_i = R_i b_i + R_i (R_i + v_i I)^{-1} (\hat{z}_i - R_i b_i)$, runs one SuShiE sweep on $\tilde{z}_i$
+with the residual variance fixed at 1, and, with `estimate`, updates $v_i$ by an EM step:
+$v_i \leftarrow (\lVert \hat{z}_i - \tilde{z}_i \rVert^2 + \operatorname{tr} S_i) / p$, where
+$S_i = v_i R_i (R_i + v_i I)^{-1}$ is the latent covariance given the effects. The estimate is kept within
+$[10^{-4}, 10]$. Negative LD eigenvalues and eigenvalues below $10^{-6}$ of the largest are set to zero. RSparsePro
+itself fits its model differently: it holds the variance fixed while it updates the latent scores, and raises it
+step by step according to convergence and LD criteria. It has no EM step.
+
+This mode is not the standard model with a mismatch term added. It fixes the residual variance at 1 and skips the
+per-variant adjustment that standard summary-level SuShiE applies to the z scores, so a very small $v_i$ gives
+results close to, but not the same as, `--ld-mismatch none`.
+
+The mismatch variances are given per ancestry (`fixed`) or estimated (`estimate`), and each fit reports them
+together with the inferred denoised z scores (see [LD-mismatch output](files.md#ld-mismatch)). An estimate of
+$v_i = 0.04$ means an extra standard deviation of 0.2 on the z-score scale. Reference-panel differences, errors in
+the summary statistics and strong associations can all raise it, so read it as a sign of disagreement between the
+z scores and the LD rather than as a measure of panel quality. An estimate at the lower bound does not show that the
+panel is suitable.
+
+The `elbo` trace in the result of a mismatch fit is the effect-model objective evaluated at the posterior mean of
+the latent z scores. It leaves out the likelihood of the observed z scores and the uncertainty in the latent z
+scores, so it is not a bound on the likelihood of the data and need not increase. The fit stops when the effect
+assignments, the latent z scores and the mismatch variances have all stopped changing, or at `--max-iter`.
 
 ## Reference
 

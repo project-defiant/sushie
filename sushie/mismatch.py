@@ -3,9 +3,10 @@
 
 An external LD panel rarely matches the GWAS sample exactly. The mismatch model treats each ancestry's
 observed z scores as the in-sample signal plus isotropic noise with an ancestry-specific variance $v_a$,
-$\\hat{z}_a \\sim N(R_a b_a, R_a + v_a I)$, following the latent z-score layer of RSparsePro
-(Zhang et al., Nat Genet 2026). This module owns the argument contract and the diagnostics returned with
-a fit.
+$\\hat{z}_a \\sim N(R_a b_a, R_a + v_a I)$. The latent z-score layer comes from RSparsePro (Zhang et al.,
+Nat Genet 2026); the fit is SuShiE's own variational scheme with an EM update of $v_a$, not RSparsePro's
+fitting procedure. This module owns the argument contract, the latent-score updates and the diagnostics
+returned with a fit.
 """
 
 from collections.abc import Sequence

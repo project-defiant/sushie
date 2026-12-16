@@ -483,7 +483,7 @@ def _fit_latent(
     max_iter: int,
     min_tol: float,
 ) -> tuple[infer.Prior, infer.Posterior, Array, bool, Array]:
-    """Fit SuShiE under the latent z-score LD-mismatch model (the RSparsePro scheme).
+    """Fit SuShiE under the latent z-score LD-mismatch model, with an EM update of the mismatch variance.
 
     Each iteration:
 
