@@ -482,6 +482,18 @@ def test_cli_check_accepts_mle_mode_without_variances():
     assert n_pop == 2
 
 
+def test_cli_warns_once_about_clipped_initial_variances(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(mismatch.log.logger, "warning", warnings.append)
+    args = _summary_args(ld_mismatch="estimate", mismatch_var=[24.0, 0.5])
+
+    cli.parameter_check_ss(args)
+    _fit(ld_mismatch=args.ld_mismatch, mismatch_var=args.mismatch_var)
+
+    assert args.mismatch_var == [10.0, 0.5]
+    assert sum("clipped" in m for m in warnings) == 1
+
+
 def test_mismatch_table_lists_each_ancestry_variance(tmp_path):
     result = _fit()._replace(
         mismatch=MismatchResult(

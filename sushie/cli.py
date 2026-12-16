@@ -877,9 +877,12 @@ def parameter_check_ss(
         )
 
     try:
-        mismatch.check_mismatch_args(args.ld_mismatch, args.mismatch_var, n_pop)
+        args.ld_mismatch, mismatch_var = mismatch.check_mismatch_args(args.ld_mismatch, args.mismatch_var, n_pop)
     except ValueError as err:
         raise ValueError(f"{err} Specify valid values using --ld-mismatch and --mismatch-var.") from err
+    if mismatch_var is not None:
+        # keep the clipped initial values so that inference does not warn about them again
+        args.mismatch_var = mismatch_var.tolist()
 
     if args.ld_mismatch != "none" and args.ld_adjust != 0:
         raise ValueError(
