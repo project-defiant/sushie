@@ -431,7 +431,7 @@ def infer_sushie_ss(
     mismatch_result = None
     if eig is not None and mismatch_vars is not None:
         upper = mismatch.MISMATCH_VAR_BOUNDS[1]
-        if ld_mismatch == "estimate" and bool(jnp.any(mismatch_vars >= upper * (1 - 1e-3))):
+        if ld_mismatch == "estimate" and bool(jnp.any(mismatch.at_bounds(mismatch_vars)[1])):
             log.logger.warning(
                 f"The estimated LD-mismatch variance reached its upper bound ({upper}) for at least one ancestry."
                 + " The LD panel may not represent the GWAS sample at this locus."

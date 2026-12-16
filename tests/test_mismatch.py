@@ -401,10 +401,39 @@ def test_mismatch_table_lists_each_ancestry_variance(tmp_path):
 
     assert table is not None
     assert table.to_dicts() == [
-        {"trait": "trait", "ancestry": 1, "mode": "estimate", "mismatch_var": 0.05},
-        {"trait": "trait", "ancestry": 2, "mode": "estimate", "mismatch_var": 0.4},
+        {
+            "trait": "trait",
+            "ancestry": 1,
+            "mode": "estimate",
+            "mismatch_var": 0.05,
+            "at_lower_bound": False,
+            "at_upper_bound": False,
+        },
+        {
+            "trait": "trait",
+            "ancestry": 2,
+            "mode": "estimate",
+            "mismatch_var": 0.4,
+            "at_lower_bound": False,
+            "at_upper_bound": False,
+        },
     ]
     assert pl.read_csv(tmp_path / "out.sushie.mismatch.tsv", separator="\t").height == 2
+
+
+@pytest.mark.parametrize(("mode", "flagged"), [("estimate", True), ("fixed", False)])
+def test_mismatch_table_flags_estimates_at_the_bounds(tmp_path, mode, flagged):
+    result = _fit()._replace(
+        mismatch=MismatchResult(mode=mode, mismatch_var=jnp.array([1e-4, 0.3, 10.0]), z_denoised=jnp.zeros((3, 4)))
+    )
+
+    table = io.output_mismatch([result], str(tmp_path / "out.sushie"), "trait", compress=False)
+
+    assert table is not None
+    assert table["at_lower_bound"].to_list() == [flagged, False, False]
+    assert table["at_upper_bound"].to_list() == [False, False, flagged]
+    written = pl.read_csv(tmp_path / "out.sushie.mismatch.tsv", separator="\t")
+    assert written.columns[-2:] == ["at_lower_bound", "at_upper_bound"]
 
 
 def test_meta_results_number_ancestries_by_their_position(tmp_path):

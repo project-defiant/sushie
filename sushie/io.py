@@ -11,7 +11,7 @@ import jax.numpy as jnp
 
 from jax import Array
 
-from . import infer, log, utils
+from . import infer, log, mismatch, utils
 
 
 __all__ = [
@@ -782,11 +782,21 @@ def output_mismatch(
     for idx, res in enumerate(result):
         if res.mismatch is None:
             continue
-        variances = np.asarray(res.mismatch.mismatch_var).tolist()
+        variances = res.mismatch.mismatch_var
+        # the bounds only constrain estimated variances
+        estimated = res.mismatch.mode == "estimate"
+        at_lower, at_upper = (np.asarray(flag) & estimated for flag in mismatch.at_bounds(variances))
         first = idx + 1 if len(result) > 1 else 1
         rows.extend(
-            {"trait": trait, "ancestry": first + jdx, "mode": res.mismatch.mode, "mismatch_var": float(v)}
-            for jdx, v in enumerate(variances)
+            {
+                "trait": trait,
+                "ancestry": first + jdx,
+                "mode": res.mismatch.mode,
+                "mismatch_var": float(v),
+                "at_lower_bound": bool(at_lower[jdx]),
+                "at_upper_bound": bool(at_upper[jdx]),
+            }
+            for jdx, v in enumerate(np.asarray(variances).tolist())
         )
 
     if not rows:

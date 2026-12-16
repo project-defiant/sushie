@@ -27,6 +27,7 @@ __all__ = [
     "EigenLD",
     "CollapsedStats",
     "resolve_mode",
+    "at_bounds",
     "check_mismatch_args",
     "eigen_ld",
     "collapsed_stats",
@@ -71,6 +72,21 @@ def resolve_mode(ld_mismatch: str) -> str:
 
     """
     return _MODE_ALIASES.get(ld_mismatch, ld_mismatch)
+
+
+def at_bounds(mismatch_var: Array, rel_tol: float = 1e-3) -> tuple[Array, Array]:
+    """Flag the mismatch variances that lie at the lower or upper end of `MISMATCH_VAR_BOUNDS`.
+
+    Args:
+        mismatch_var: The mismatch variance for each ancestry ($k$).
+        rel_tol: The relative distance from a bound within which a variance counts as at that bound.
+
+    Returns:
+        `tuple[Array, Array]`: Whether each variance is at the lower bound, and whether it is at the upper bound.
+
+    """
+    lower, upper = MISMATCH_VAR_BOUNDS
+    return mismatch_var <= lower * (1 + rel_tol), mismatch_var >= upper * (1 - rel_tol)
 
 
 def check_mismatch_args(ld_mismatch: str, mismatch_var: Sequence[float] | None, n_pop: int) -> tuple[str, Array | None]:

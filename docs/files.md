@@ -138,6 +138,8 @@ so they depend on the fit and are not a replacement for the GWAS summary statist
 | ancestry | Integer | 1, 2 | The ancestry index, in the order of `--gwas`. |
 | mode | String | fixed, estimate | The LD-mismatch mode used for the fit. |
 | mismatch_var | Float | 0.05 | The mismatch variance ($v_i$ in the [model](model.md#ld-mismatch)). With `estimate`, the estimate; with `fixed`, the value in `--mismatch-var`. |
+| at_lower_bound | Boolean | true, false | Whether the estimate is at the lower end of the search interval ($10^{-4}$). Always false with `fixed`. |
+| at_upper_bound | Boolean | true, false | Whether the estimate is at the upper end of the search interval ($10$). An estimate there usually means the LD panel explains the z scores poorly at this locus. Always false with `fixed`. |
 
 ## Heritability
 
