@@ -87,6 +87,8 @@ def infer_sushie_ss(
         `SushieResult`: A SuShiE result object that contains prior (`Prior`),
         posterior (`Posterior`), ``cs``, ``pip``, ``elbo``, ``elbo_increase``,
         and the LD-mismatch diagnostics (`MismatchResult`) when an LD-mismatch mode is set.
+        Under an LD-mismatch mode, ``elbo`` holds the effect-model objective at the latent mean,
+        which is not a bound on the data likelihood (see [model description](../model.md#ld-mismatch)).
 
     Example:
         Basic usage with two-ancestry summary statistics:
@@ -361,7 +363,6 @@ def infer_sushie_ss(
                 XtXs,
                 ns,
                 ns,
-                jnp.zeros((n_pop, 1)),
                 priors,
                 posteriors,
                 prior_adjustor,
@@ -477,11 +478,14 @@ def _fit_latent(
        settled: the largest change in alpha, the largest change in the latent z scores relative to their
        largest magnitude (floored at one), and the largest change in log variance are each below ``min_tol``.
 
-    The data change every iteration, so the ELBO is recorded for reference but does not decide convergence.
+    The trace returned in place of the ELBO is the effect-model objective at the latent mean: the expected
+    log-likelihood of $\\tilde{z} \\sim N(\\sqrt{n} R \\beta, R)$ with $\\tilde{z}$ held at its current
+    posterior mean, minus the KL divergence of the effects. It leaves out the observation likelihood of
+    $\\hat{z}$, the entropy and covariance of the latent z scores and the log-determinant of the LD, so it
+    is not a bound on the likelihood of the data, it need not increase, and it does not decide convergence.
     """
     n_pop, n_snps = zs.shape
     n_obs = jnp.full((n_pop, 1), float(n_snps))
-    no_log_det = jnp.zeros((n_pop, 1))
     elbo_tracker = jnp.array([-jnp.inf])
     prev_alpha = posteriors.alpha
     prev_latent = jnp.zeros_like(zs)
@@ -491,19 +495,18 @@ def _fit_latent(
         if estimate:
             mismatch_var = mismatch.em_update_mismatch_var(zs, z_latent, eig, mismatch_var)
         Xtys, XtXs, yty = mismatch.latent_stats(z_latent, ns, eig)
-        priors, posteriors, elbo_cur = _update_effects_ss(
+        priors, posteriors, objective = _update_effects_ss(
             Xtys,
             XtXs,
             yty,
             n_obs,
-            no_log_det,
             priors,
             posteriors,
             prior_adjustor,
             opt_v_func,
             True,
         )
-        elbo_tracker = jnp.append(elbo_tracker, elbo_cur)
+        elbo_tracker = jnp.append(elbo_tracker, objective)
         alpha_change = float(jnp.max(jnp.abs(posteriors.alpha - prev_alpha)))
         latent_change = float(jnp.max(jnp.abs(z_latent - prev_latent)) / jnp.maximum(jnp.max(jnp.abs(z_latent)), 1.0))
         var_change = float(jnp.max(jnp.abs(jnp.log(mismatch_var) - jnp.log(prev_var))))
@@ -532,7 +535,6 @@ def _update_effects_ss(
     XtXs: Array,
     yty: Array,
     n_obs: Array,
-    log_det: Array,
     priors: infer.Prior,
     posteriors: infer.Posterior,
     prior_adjustor: infer._PriorAdjustor,
@@ -564,7 +566,7 @@ def _update_effects_ss(
     # from lxpxkxk to lxpxk (get the diagonal), then become kxpxl
     tr_bsq_s = jnp.diagonal(posteriors.post_mean_sq, axis1=2, axis2=3).T
 
-    exp_ll = jnp.sum(_eloglike_ss(Xtys, XtXs, yty, n_obs, log_det, tr_b_s, tr_bsq_s, priors.resid_var))
+    exp_ll = jnp.sum(_eloglike_ss(Xtys, XtXs, yty, n_obs, tr_b_s, tr_bsq_s, priors.resid_var))
     kl_divs = jnp.sum(posteriors.kl)
     elbo_score = exp_ll - kl_divs
     if not fix_resid_var:
@@ -632,13 +634,12 @@ def _eloglike_ss(
     XtXs: Array,
     yty: Array,
     n_obs: Array,
-    log_det: Array,
     beta: Array,
     beta_sq: Array,
     sigma_sq: Array,
 ) -> Array:
-    # n_obs is N (standard) or p (LD mismatch); log_det is log|R + vI| under LD mismatch, otherwise zero
-    norm_term = -(0.5 * n_obs) * jnp.log(2 * jnp.pi * sigma_sq) - 0.5 * log_det
+    # n_obs is N (standard) or p (LD mismatch, where the LD log-determinant is left out)
+    norm_term = -(0.5 * n_obs) * jnp.log(2 * jnp.pi * sigma_sq)
     quad_term = -(0.5 / sigma_sq) * _erss_ss(Xtys, XtXs, yty, beta, beta_sq)[:, jnp.newaxis]
     return norm_term + quad_term
 
@@ -647,7 +648,7 @@ def _erss_ss(Xtys: Array, XtXs: Array, yty: Array, beta: Array, beta_sq: Array) 
 
     # beta is kxpxl
     ebeta = jnp.sum(beta, axis=2)
-    # y'y, k by 1: N for standardized phenotypes, z'(R + vI)^{-1}z under LD mismatch
+    # y'y, k by 1: N for standardized phenotypes, z'R^+z for the latent z scores under LD mismatch
     term_1 = jnp.squeeze(yty)
     # -2 * E(beta)(Xty)
     # ebeta is kxp, and Xtys is kxp, multiply them still kxp, and sum over p, so it's k

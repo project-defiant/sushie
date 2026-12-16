@@ -48,6 +48,11 @@ The shared causal indicators $\gamma_l$ and the effect-size covariance $C_l$ are
 estimated across ancestries. The mismatch variances are given per ancestry (`fixed`) or estimated (`mle`), and each
 fit reports them together with the inferred denoised z scores (see [LD-mismatch output](files.md#ld-mismatch)).
 
+Under an LD-mismatch mode, the `elbo` trace in the result is the effect-model objective evaluated at the posterior
+mean of the latent z scores. It leaves out the likelihood of the observed z scores and the uncertainty in the latent
+z scores, so it is not a bound on the likelihood of the data and need not increase. The fit stops when the effect
+assignments, the latent z scores and the mismatch variances stop changing.
+
 ## Reference
 
 [^1]: Wang, G., Sarkar, A., Carbonetto, P. and Stephens, M. (2020), A simple new approach to variable selection in regression, with application to genetic fine mapping. J. R. Stat. Soc. B, 82: 1273-1300. <https://doi.org/10.1111/rssb.12388>
