@@ -134,6 +134,43 @@ def test_denoised_z_is_the_exact_conditional_mean_of_the_latent_z():
     assert jnp.allclose(denoised[0], expected, atol=1e-8)
 
 
+def _variance_objective(var, eig, resid_sq):
+    total = eig.values + var[:, None]
+    return -0.5 * jnp.sum(jnp.log(total) + resid_sq / total, axis=1)
+
+
+def test_variance_update_finds_the_better_of_two_local_maxima():
+    # Q(v) has a local maximum near v = 0.0105 and the global one near v = 7.2
+    eig = mismatch.EigenLD(values=jnp.array([[0.0, 2.0]]), vectors=jnp.eye(2)[None])
+    resid_sq = jnp.array([[0.01, 21.0]])
+
+    updated = mismatch.update_mismatch_var(jnp.array([0.01]), eig, resid_sq)
+
+    grid = jnp.exp(jnp.linspace(jnp.log(1e-4), jnp.log(10.0), 100_001))
+    best = jnp.max(_variance_objective(grid, eig, jnp.broadcast_to(resid_sq, (grid.size, 2))))
+    assert float(_variance_objective(updated, eig, resid_sq)[0]) > float(
+        _variance_objective(jnp.array([0.0105]), eig, resid_sq)[0]
+    )
+    assert jnp.isclose(_variance_objective(updated, eig, resid_sq)[0], best, atol=1e-8)
+
+
+@pytest.mark.parametrize(("resid_sq", "expected"), [(1e-8, 1e-4), (1e3, 10.0)])
+def test_variance_update_stops_at_the_bounds(resid_sq, expected):
+    eig = mismatch.EigenLD(values=jnp.zeros((1, 3)), vectors=jnp.eye(3)[None])
+
+    updated = mismatch.update_mismatch_var(jnp.array([1.0]), eig, jnp.full((1, 3), resid_sq))
+
+    assert jnp.allclose(updated, expected, rtol=1e-6)
+
+
+def test_variance_update_keeps_the_current_value_when_nothing_improves_on_it():
+    eig = mismatch.EigenLD(values=jnp.zeros((1, 3)), vectors=jnp.eye(3)[None])
+    # with no LD variance Q is maximised exactly at the mean squared residual
+    updated = mismatch.update_mismatch_var(jnp.array([0.37]), eig, jnp.full((1, 3), 0.37))
+
+    assert updated[0] == 0.37
+
+
 def _mismatched_fit(**kwargs):
     ld = _ld_from_genotypes(n_ref=2000, n_snps=150, decay=0.6, seed=5)
     effect = jnp.zeros(150).at[40].set(0.1)

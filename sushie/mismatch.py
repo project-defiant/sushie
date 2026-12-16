@@ -227,19 +227,26 @@ def expected_residual_sq(zs: Array, ns: Array, eig: EigenLD, post_mean: Array, p
     return (w - jnp.sqrt(ns) * eig.values * mean_proj) ** 2 + ns * eig.values**2 * proj_var
 
 
-@partial(jax.jit, static_argnames=("n_steps",))
-def update_mismatch_var(mismatch_var: Array, eig: EigenLD, resid_sq: Array, n_steps: int = 60) -> Array:
+@partial(jax.jit, static_argnames=("n_grid", "n_steps"))
+def update_mismatch_var(
+    mismatch_var: Array, eig: EigenLD, resid_sq: Array, n_grid: int = 25, n_steps: int = 40
+) -> Array:
     """Update each ancestry's mismatch variance to increase the ELBO.
 
-    The ELBO depends on $v$ only through $-\\tfrac{1}{2} \\sum_i [\\log(\\lambda_i + v) + E_i / (\\lambda_i + v)]$.
+    The ELBO depends on $v$ only through
+    $Q(v) = -\\tfrac{1}{2} \\sum_i [\\log(\\lambda_i + v) + E_i / (\\lambda_i + v)]$,
+    which can have more than one local maximum.
 
-    1. Maximise this term over $\\log v$ within `MISMATCH_VAR_BOUNDS` by golden-section search.
-    2. Keep the current $v$ where the search does not improve on it, so the ELBO never decreases.
+    1. Evaluate $Q$ on a grid of ``n_grid`` points, uniform in $\\log v$ over `MISMATCH_VAR_BOUNDS`,
+       and at the current $v$.
+    2. Refine the best of these by golden-section search between its grid neighbours.
+    3. Keep the current $v$ unless the result improves $Q$, so the ELBO never decreases.
 
     Args:
         mismatch_var: The current mismatch variance for each ancestry ($k$).
         eig: The eigendecomposition of the LD matrices.
         resid_sq: The expected squared residuals from `expected_residual_sq` ($k \\times p$).
+        n_grid: The number of grid points.
         n_steps: The number of golden-section steps.
 
     Returns:
@@ -247,24 +254,33 @@ def update_mismatch_var(mismatch_var: Array, eig: EigenLD, resid_sq: Array, n_st
 
     """
 
-    def objective(var: Array) -> Array:
-        total = eig.values + var[:, jnp.newaxis]
+    def objective(log_var: Array) -> Array:
+        total = eig.values + jnp.exp(log_var)[:, jnp.newaxis]
         return -0.5 * jnp.sum(jnp.log(total) + resid_sq / total, axis=1)
 
+    log_lo, log_hi = jnp.log(MISMATCH_VAR_BOUNDS[0]), jnp.log(MISMATCH_VAR_BOUNDS[1])
+    current = jnp.log(mismatch_var)
+    grid = jnp.linspace(log_lo, log_hi, n_grid)
+    # k x (n_grid + 1) candidates: the grid, then the current value
+    points = jnp.concatenate([jnp.broadcast_to(grid, (mismatch_var.shape[0], n_grid)), current[:, None]], axis=1)
+    values = jax.vmap(objective, in_axes=1, out_axes=1)(points)
+    best = jnp.take_along_axis(points, jnp.argmax(values, axis=1)[:, None], axis=1)[:, 0]
+    spacing = grid[1] - grid[0]
+
     ratio = (jnp.sqrt(5.0) - 1.0) / 2.0
-    lower = jnp.full_like(mismatch_var, jnp.log(MISMATCH_VAR_BOUNDS[0]))
-    upper = jnp.full_like(mismatch_var, jnp.log(MISMATCH_VAR_BOUNDS[1]))
 
     def step(_: int, bounds: tuple[Array, Array]) -> tuple[Array, Array]:
         lo, hi = bounds
         left = hi - ratio * (hi - lo)
         right = lo + ratio * (hi - lo)
-        go_right = objective(jnp.exp(left)) < objective(jnp.exp(right))
+        go_right = objective(left) < objective(right)
         return jnp.where(go_right, left, lo), jnp.where(go_right, hi, right)
 
-    lo, hi = lax.fori_loop(0, n_steps, step, (lower, upper))
-    candidate = jnp.exp((lo + hi) / 2.0)
-    return jnp.where(objective(candidate) >= objective(mismatch_var), candidate, mismatch_var)
+    bracket = (jnp.maximum(best - spacing, log_lo), jnp.minimum(best + spacing, log_hi))
+    lo, hi = lax.fori_loop(0, n_steps, step, bracket)
+    refined = (lo + hi) / 2.0
+    candidate = jnp.where(objective(refined) > objective(best), refined, best)
+    return jnp.where(objective(candidate) > objective(current), jnp.exp(candidate), mismatch_var)
 
 
 @jax.jit
