@@ -162,11 +162,41 @@ def test_mle_mode_estimates_the_simulated_mismatch_variance():
     assert jnp.all((result.mismatch.mismatch_var > 0.3) & (result.mismatch.mismatch_var < 0.8))
 
 
-def test_latent_mode_stops_when_the_effect_assignments_settle():
+def test_latent_mode_stops_when_the_fit_settles():
     result = _mismatched_fit(ld_mismatch="mle", max_iter=500)
 
     # elbo holds the starting -inf plus one value per iteration
     assert result.elbo.shape[0] - 1 < 500
+
+
+def _flat_fit(z_value, **kwargs):
+    """One ancestry, identity LD and 100 equal z scores: alpha stays uniform by symmetry while v moves."""
+    return infer_sushie_ss(
+        lds=[jnp.eye(100)],
+        zs=[jnp.full(100, z_value)],
+        ns=jnp.array([1000.0]),
+        L=1,
+        no_update=True,
+        min_snps=100,
+        **kwargs,
+    )
+
+
+def test_estimate_mode_keeps_iterating_until_the_variance_settles():
+    result = _flat_fit(2.0, ld_mismatch="mle")
+
+    assert result.mismatch is not None
+    # alpha never moves here; stopping on alpha alone returned v = 0.0106 after two sweeps
+    assert jnp.allclose(result.mismatch.mismatch_var[0], 2.99, rtol=0.02)
+
+
+def test_estimate_mode_does_not_stop_while_the_variance_is_still_shrinking():
+    # with zero scores the EM step is v <- v / (1 + v): 1, 1/2, 1/3, ... towards the lower bound
+    result = _flat_fit(0.0, ld_mismatch="mle", mismatch_var=[1.0], max_iter=50)
+
+    assert result.mismatch is not None
+    assert result.elbo.shape[0] - 1 == 50
+    assert jnp.allclose(result.mismatch.mismatch_var[0], 1.0 / 51.0, rtol=1e-6)
 
 
 def test_fixed_mode_reports_the_given_variances_and_denoised_z():

@@ -473,7 +473,9 @@ def _fit_latent(
     1. Update the latent z scores to their posterior mean given the current effects.
     2. With ``estimate``, update the mismatch variances by the EM step.
     3. Run one SuShiE effect sweep on the latent z scores with unit residual variance.
-    4. Stop when the largest change in the effect assignments (alpha) is below ``min_tol``.
+    4. Stop once the effect assignments (alpha), the latent z scores and the mismatch variances have all
+       settled: the largest change in alpha, the largest change in the latent z scores relative to their
+       largest magnitude (floored at one), and the largest change in log variance are each below ``min_tol``.
 
     The data change every iteration, so the ELBO is recorded for reference but does not decide convergence.
     """
@@ -482,7 +484,9 @@ def _fit_latent(
     no_log_det = jnp.zeros((n_pop, 1))
     elbo_tracker = jnp.array([-jnp.inf])
     prev_alpha = posteriors.alpha
+    prev_latent = jnp.zeros_like(zs)
     for o_iter in range(max_iter):
+        prev_var = mismatch_var
         z_latent = mismatch.denoised_z(zs, ns, eig, mismatch_var, posteriors.post_mean)
         if estimate:
             mismatch_var = mismatch.em_update_mismatch_var(zs, z_latent, eig, mismatch_var)
@@ -501,16 +505,21 @@ def _fit_latent(
         )
         elbo_tracker = jnp.append(elbo_tracker, elbo_cur)
         alpha_change = float(jnp.max(jnp.abs(posteriors.alpha - prev_alpha)))
+        latent_change = float(jnp.max(jnp.abs(z_latent - prev_latent)) / jnp.maximum(jnp.max(jnp.abs(z_latent)), 1.0))
+        var_change = float(jnp.max(jnp.abs(jnp.log(mismatch_var) - jnp.log(prev_var))))
         prev_alpha = posteriors.alpha
-        if o_iter > 0 and alpha_change < min_tol:
+        prev_latent = z_latent
+        if o_iter > 0 and max(alpha_change, latent_change, var_change) < min_tol:
             log.logger.info(
                 f"Optimization concludes after {o_iter + 1} iterations."
-                + f" The largest change in alpha is below the minimum tolerance threshold {min_tol}."
+                + " The largest changes in alpha, the latent z scores and log mismatch variance"
+                + f" are below the minimum tolerance threshold {min_tol}."
             )
             break
         if o_iter + 1 == max_iter:
-            log.logger.info(
-                f"Optimization concludes after {o_iter + 1} iterations. Reach maximum iteration threshold {max_iter}."
+            log.logger.warning(
+                f"Optimization concludes after {o_iter + 1} iterations. Reach maximum iteration threshold {max_iter}"
+                + " before alpha, the latent z scores and the mismatch variance settled."
             )
 
     elbo_increase = bool(jnp.all(jnp.diff(elbo_tracker[1:]) >= -1e-8))
