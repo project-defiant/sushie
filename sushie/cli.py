@@ -871,9 +871,12 @@ def parameter_check_ss(
         )
 
     try:
-        mismatch.check_mismatch_args(args.ld_mismatch, args.mismatch_var, n_pop)
+        mismatch_var = mismatch.check_mismatch_args(args.ld_mismatch, args.mismatch_var, n_pop)
     except ValueError as err:
         raise ValueError(f"{err} Specify valid values using --ld-mismatch and --mismatch-var.") from err
+    # carry clipped initial values forward so the fit does not warn a second time
+    if mismatch_var is not None:
+        args.mismatch_var = [float(v) for v in mismatch_var]
 
     if args.cv:
         log.logger.debug(

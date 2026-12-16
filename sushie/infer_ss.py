@@ -130,6 +130,8 @@ def infer_sushie_ss(
         ns = ns[:, jnp.newaxis]
     elif ns.ndim != 2 or ns.shape[1] != 1:
         raise ValueError("Sample sizes must be a vector or a single-column matrix. Check your input.")
+    if not bool(jnp.all(ns > 0)):
+        raise ValueError("Sample sizes must be positive. Check your input.")
 
     lds = [jnp.asarray(ld) for ld in lds]
     pi_array = None if pi is None else jnp.asarray(pi)
@@ -157,6 +159,9 @@ def infer_sushie_ss(
 
     if zs[0].shape[0] != lds[0].shape[0]:
         raise ValueError("Z scores do not have the same number of SNPs as the LD matrices. Check your input.")
+
+    if not all(bool(jnp.all(jnp.isfinite(z))) for z in zs):
+        raise ValueError("Z scores must be finite. Check your input.")
 
     if L <= 0:
         raise ValueError(f"Inferred L ({L}) is invalid, choose a positive L.")
