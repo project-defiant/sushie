@@ -20,7 +20,7 @@ from scipy.stats import norm
 
 from jax import Array, config, random
 
-from . import infer, infer_ss, io, log, utils
+from . import infer, infer_ss, io, log, mismatch, utils
 
 
 # Filter ABSL and JAX warnings that clutter output (must be before JAX import)
@@ -452,6 +452,12 @@ def parameter_check(
     if args.pheno is None:
         raise ValueError("No phenotype file specified. Specify --summary if summary-level fine-mapping is wanted.")
 
+    if args.ld_mismatch != "none" or args.mismatch_var is not None:
+        raise ValueError(
+            "The LD-mismatch model (--ld-mismatch and --mismatch-var) is only available for summary-level"
+            + " fine-mapping. Specify --summary or remove these flags."
+        )
+
     if args.ancestry_index is not None:
         log.logger.debug("Read in ancestry index file.")
         ancestry_index = pl.read_csv(args.ancestry_index[0], has_header=False, separator="\t")
@@ -870,6 +876,20 @@ def parameter_check_ss(
             + " Choose a valid number using --ld-adjust."
         )
 
+    try:
+        args.ld_mismatch, mismatch_var = mismatch.check_mismatch_args(args.ld_mismatch, args.mismatch_var, n_pop)
+    except ValueError as err:
+        raise ValueError(f"{err} Specify valid values using --ld-mismatch and --mismatch-var.") from err
+    if mismatch_var is not None:
+        # keep the clipped initial values so that inference does not warn about them again
+        args.mismatch_var = mismatch_var.tolist()
+
+    if args.ld_mismatch != "none" and args.ld_adjust != 0:
+        raise ValueError(
+            "--ld-adjust cannot be combined with an LD-mismatch mode: the ridge would change both the mean"
+            + " and the covariance of the mismatch model. Remove --ld-adjust or use --ld-mismatch none."
+        )
+
     if args.cv:
         log.logger.debug(
             "Cross-validation is not supported for summary-level fine-mapping. This flag (--cv) will be ignored."
@@ -1267,13 +1287,15 @@ def process_raw_ss(
             if df_ld.shape[0] != df_ld.shape[1]:
                 raise ValueError(f"Ancestry {idx + 1}: The LD matrix is not square. Check the source.")
 
-            # only keep 4 digits to avoid floating point issue
-            df_ld = df_ld.with_columns(pl.all().round(4))
+            # the LD-mismatch model clips negative eigenvalues itself, so keep full precision for it
+            if args.ld_mismatch == "none":
+                # only keep 4 digits to avoid floating point issue
+                df_ld = df_ld.with_columns(pl.all().round(4))
             df_ld_array = df_ld.to_jax(dtype=pl.Float64)
 
             # check if the LD matrix is valid correlation matrix
             # positive semi-definite
-            if not jnp.all(jnp.linalg.eigvals(df_ld_array) >= -1e-8):
+            if args.ld_mismatch == "none" and not jnp.all(jnp.linalg.eigvals(df_ld_array) >= -1e-8):
                 raise ValueError(f"Ancestry {idx + 1}: The LD matrix is not positive semi-definite. Check the source.")
 
             # check if the LD matrix diagonal is 1, if not, raise the error
@@ -1582,6 +1604,14 @@ def process_raw_ss(
             tmp_ld = ld_geno_list[idx]
             tmp_ld = _select_ld_square(tmp_ld, overlap_snps)
             tmp_ld_array = tmp_ld.to_jax(dtype=pl.Float64)
+            if args.ld_mismatch != "none" and bool(jnp.allclose(tmp_ld_array, tmp_ld_array.T, atol=1e-4)):
+                # without rounding, symmetrise away the roundoff in the LD file
+                tmp_ld_array = (tmp_ld_array + tmp_ld_array.T) / 2
+                eigenvalues = jnp.linalg.eigvalsh(tmp_ld_array)
+                log.logger.info(
+                    f"Ancestry {idx + 1}: The smallest LD eigenvalue is {float(eigenvalues[0]):.3g};"
+                    + f" the LD-mismatch model clips {int(jnp.sum(eigenvalues < 0))} negative eigenvalues to zero."
+                )
             if bool(jnp.all(tmp_ld_array == tmp_ld_array.T)):
                 ld_list.append(tmp_ld_array)
             else:
@@ -1862,6 +1892,7 @@ def sushie_wrapper_ss(
         for idx in range(n_pop):
             resid_var = None if args.resid_var is None else [args.resid_var[idx]]
             effect_var = None if args.effect_var is None else [args.effect_var[idx]]
+            mismatch_var = None if args.mismatch_var is None else [args.mismatch_var[idx]]
 
             log.logger.info(
                 f"Start fine-mapping using SuSiE on ancestry {idx + 1} with {args.L} effects"
@@ -1887,6 +1918,8 @@ def sushie_wrapper_ss(
                 min_snps=args.min_snps,
                 no_reorder=args.no_reorder,
                 seed=args.seed,
+                ld_mismatch=args.ld_mismatch,
+                mismatch_var=mismatch_var,
             )
             single_pip_all.append(tmp_result.pip_all[:, jnp.newaxis])
             single_pip_cs.append(tmp_result.pip_cs[:, jnp.newaxis])
@@ -1917,6 +1950,8 @@ def sushie_wrapper_ss(
             min_snps=args.min_snps,
             no_reorder=args.no_reorder,
             seed=args.seed,
+            ld_mismatch=args.ld_mismatch,
+            mismatch_var=args.mismatch_var,
         )
         result.append(tmp_result)
 
@@ -1942,6 +1977,8 @@ def sushie_wrapper_ss(
 
     if not meta:
         io.output_corr(result, output, args.trait, args.compress)
+
+    io.output_mismatch(result, output, args.trait, args.compress)
 
     return None
 
@@ -2502,6 +2539,30 @@ def build_finemap_parser(subp):
         help=_help(
             "The adjusting number to LD diagonal to ensure the positive definiteness.",
             " It has to be positive integer number between 0 and 0.1. Default is 0.",
+        ),
+    )
+
+    finemap.add_argument(
+        "--ld-mismatch",
+        default="none",
+        choices=mismatch.LD_MISMATCH_MODES,
+        type=mismatch.resolve_mode,
+        help=_help(
+            "The LD-mismatch model for summary-level fine-mapping with out-of-sample LD.",
+            " 'none' treats the LD matrices as exact, 'fixed' uses the variances in --mismatch-var,",
+            " and 'estimate' estimates them ('mle' is accepted as an alias). Default is none.",
+        ),
+    )
+
+    finemap.add_argument(
+        "--mismatch-var",
+        nargs="+",
+        default=None,
+        type=float,
+        help=_help(
+            "The LD-mismatch variance for each ancestry. Required for '--ld-mismatch fixed',",
+            " the initial value for '--ld-mismatch estimate'.",
+            " Values have to be positive. Use 'space' to separate ancestries if more than two.",
         ),
     )
 

@@ -20,5 +20,6 @@ Classes and functions for reading input data and writing results.
         - output_weights
         - output_her
         - output_corr
+        - output_mismatch
         - output_cv
         - output_numpy

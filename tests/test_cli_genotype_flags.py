@@ -30,6 +30,8 @@ def _individual_args(**overrides):
         "chrom": None,
         "start": None,
         "end": None,
+        "ld_mismatch": "none",
+        "mismatch_var": None,
     }
     args.update(overrides)
     return argparse.Namespace(**args)
@@ -58,6 +60,8 @@ def _summary_args(**overrides):
         "end": None,
         "gwas_sig": 1.0,
         "ld_adjust": 0.0,
+        "ld_mismatch": "none",
+        "mismatch_var": None,
     }
     args.update(overrides)
     return argparse.Namespace(**args)

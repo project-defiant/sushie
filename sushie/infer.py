@@ -17,6 +17,7 @@ from jax import Array, lax, nn, random
 from jax.typing import ArrayLike
 
 from . import log, utils
+from .mismatch import MismatchResult
 
 
 __all__ = [
@@ -89,6 +90,8 @@ class SushieResult(NamedTuple):
             then the original SuShiE's second effect (0-based index 1) is now third,
             and the original SuShiE's third effect (0-based index 2) is now second
             after sorting use Frobenius norm.
+        mismatch: The LD-mismatch diagnostics (`MismatchResult`) of a summary-statistics fit
+            with an LD-mismatch mode, otherwise ``None``.
 
     """
 
@@ -102,6 +105,7 @@ class SushieResult(NamedTuple):
     elbo: Array
     elbo_increase: bool
     l_order: Array
+    mismatch: MismatchResult | None = None
 
 
 class _PriorAdjustor(NamedTuple):
