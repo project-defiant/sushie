@@ -452,6 +452,12 @@ def parameter_check(
     if args.pheno is None:
         raise ValueError("No phenotype file specified. Specify --summary if summary-level fine-mapping is wanted.")
 
+    if args.ld_mismatch != "none" or args.mismatch_var is not None:
+        raise ValueError(
+            "The LD-mismatch model (--ld-mismatch and --mismatch-var) is only available for summary-level"
+            + " fine-mapping. Specify --summary or remove these flags."
+        )
+
     if args.ancestry_index is not None:
         log.logger.debug("Read in ancestry index file.")
         ancestry_index = pl.read_csv(args.ancestry_index[0], has_header=False, separator="\t")
@@ -875,6 +881,12 @@ def parameter_check_ss(
     except ValueError as err:
         raise ValueError(f"{err} Specify valid values using --ld-mismatch and --mismatch-var.") from err
 
+    if args.ld_mismatch != "none" and args.ld_adjust != 0:
+        raise ValueError(
+            "--ld-adjust cannot be combined with an LD-mismatch mode: the ridge would change both the mean"
+            + " and the covariance of the mismatch model. Remove --ld-adjust or use --ld-mismatch none."
+        )
+
     if args.cv:
         log.logger.debug(
             "Cross-validation is not supported for summary-level fine-mapping. This flag (--cv) will be ignored."
@@ -1272,13 +1284,15 @@ def process_raw_ss(
             if df_ld.shape[0] != df_ld.shape[1]:
                 raise ValueError(f"Ancestry {idx + 1}: The LD matrix is not square. Check the source.")
 
-            # only keep 4 digits to avoid floating point issue
-            df_ld = df_ld.with_columns(pl.all().round(4))
+            # the LD-mismatch model clips negative eigenvalues itself, so keep full precision for it
+            if args.ld_mismatch == "none":
+                # only keep 4 digits to avoid floating point issue
+                df_ld = df_ld.with_columns(pl.all().round(4))
             df_ld_array = df_ld.to_jax(dtype=pl.Float64)
 
             # check if the LD matrix is valid correlation matrix
             # positive semi-definite
-            if not jnp.all(jnp.linalg.eigvals(df_ld_array) >= -1e-8):
+            if args.ld_mismatch == "none" and not jnp.all(jnp.linalg.eigvals(df_ld_array) >= -1e-8):
                 raise ValueError(f"Ancestry {idx + 1}: The LD matrix is not positive semi-definite. Check the source.")
 
             # check if the LD matrix diagonal is 1, if not, raise the error
@@ -1587,6 +1601,14 @@ def process_raw_ss(
             tmp_ld = ld_geno_list[idx]
             tmp_ld = _select_ld_square(tmp_ld, overlap_snps)
             tmp_ld_array = tmp_ld.to_jax(dtype=pl.Float64)
+            if args.ld_mismatch != "none" and bool(jnp.allclose(tmp_ld_array, tmp_ld_array.T, atol=1e-4)):
+                # without rounding, symmetrise away the roundoff in the LD file
+                tmp_ld_array = (tmp_ld_array + tmp_ld_array.T) / 2
+                eigenvalues = jnp.linalg.eigvalsh(tmp_ld_array)
+                log.logger.info(
+                    f"Ancestry {idx + 1}: The smallest LD eigenvalue is {float(eigenvalues[0]):.3g};"
+                    + f" the LD-mismatch model clips {int(jnp.sum(eigenvalues < 0))} negative eigenvalues to zero."
+                )
             if bool(jnp.all(tmp_ld_array == tmp_ld_array.T)):
                 ld_list.append(tmp_ld_array)
             else:

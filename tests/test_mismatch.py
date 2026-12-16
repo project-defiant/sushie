@@ -1,5 +1,7 @@
 import argparse
+import pathlib
 
+import numpy as np
 import polars as pl
 import pytest
 
@@ -433,3 +435,60 @@ def test_estimate_mode_removes_the_spurious_signal_that_mismatch_noise_creates()
     assert float(jnp.max(jnp.where(non_causal, standard.pip_all, 0.0))) > 0.5
     assert float(jnp.max(jnp.where(non_causal, robust.pip_all, 0.0))) < 0.1
     assert float(robust.pip_all[40]) > 0.95
+
+
+_DATA = pathlib.Path(__file__).parent.parent / "data"
+
+
+def _rank_deficient_ld_file(tmp_path):
+    """Write a 40-person LD matrix over the example GWAS SNPs at full precision (rank 39 for 109 SNPs)."""
+    snps = pl.read_csv(_DATA / "EUR.gwas", separator="\t")["snp"].to_list()
+    ld = np.asarray(_ld_from_genotypes(n_ref=40, n_snps=len(snps), decay=0.8, seed=1))
+    path = tmp_path / "EUR.ld"
+    pl.DataFrame(ld, schema=snps).write_csv(path, separator="\t")
+    return str(path)
+
+
+def _cli_summary_args(*extra):
+    parser = cli.build_finemap_parser(argparse.ArgumentParser().add_subparsers())
+    return parser.parse_args(["--summary", "--sample-size", "500", *extra])
+
+
+def _process_cli_summary(args):
+    _, pi, geno_path, geno_func, ld_file = cli.parameter_check_ss(args)
+    return cli.process_raw_ss(geno_path, geno_func, ld_file, pi, args)
+
+
+def test_cli_rejects_rank_deficient_ld_without_a_mismatch_mode(tmp_path):
+    args = _cli_summary_args("--gwas", str(_DATA / "EUR.gwas"), "--ld", _rank_deficient_ld_file(tmp_path))
+
+    with pytest.raises(ValueError, match="not positive semi-definite"):
+        _process_cli_summary(args)
+
+
+def test_cli_keeps_rank_deficient_ld_at_full_precision_in_mismatch_mode(tmp_path, monkeypatch):
+    messages = []
+    monkeypatch.setattr(cli.log.logger, "info", messages.append)
+    ld_path = _rank_deficient_ld_file(tmp_path)
+    args = _cli_summary_args("--gwas", str(_DATA / "EUR.gwas"), "--ld", ld_path, "--ld-mismatch", "estimate")
+
+    _, ss_data = _process_cli_summary(args)
+
+    ld = np.asarray(ss_data.lds[0])
+    # not rounded to 4 decimals, which would give it eigenvalues near -2e-4
+    assert np.any(np.abs(ld * 1e4 - np.round(ld * 1e4)) > 1e-3)
+    assert np.linalg.eigvalsh(ld)[0] > -1e-8
+    assert any("smallest LD eigenvalue" in m and "clips" in m for m in messages)
+
+
+def test_cli_rejects_ld_adjust_with_a_mismatch_mode():
+    with pytest.raises(ValueError, match="--ld-adjust cannot be combined with an LD-mismatch mode"):
+        cli.parameter_check_ss(_summary_args(ld_mismatch="estimate", ld_adjust=0.01))
+
+
+@pytest.mark.parametrize("flags", [{"ld_mismatch": "estimate"}, {"ld_mismatch": "none", "mismatch_var": [0.1]}])
+def test_cli_rejects_mismatch_flags_without_summary(flags):
+    args = argparse.Namespace(pheno=["pheno.tsv"], **{"ld_mismatch": "none", "mismatch_var": None, **flags})
+
+    with pytest.raises(ValueError, match="only available for summary-level fine-mapping"):
+        cli.parameter_check(args)

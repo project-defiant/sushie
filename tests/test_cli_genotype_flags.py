@@ -30,6 +30,8 @@ def _individual_args(**overrides):
         "chrom": None,
         "start": None,
         "end": None,
+        "ld_mismatch": "none",
+        "mismatch_var": None,
     }
     args.update(overrides)
     return argparse.Namespace(**args)
