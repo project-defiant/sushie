@@ -328,9 +328,11 @@ def test_a_rejected_sweep_returns_the_last_accepted_state(monkeypatch, bad_elbo)
     assert jnp.array_equal(result.mismatch.mismatch_var, variances[0])
 
 
-@pytest.mark.parametrize(("precision", "seed"), [("float64", 5), ("float32", 14)])
+# float64 only: stored float32 traces are not reproducible across platforms (iteration counts differ by rounding);
+# the float32 tolerance behaviour is checked directly in test_none_mode_keeps_the_original_tolerance_and_trace
+@pytest.mark.parametrize(("precision", "seed"), [("float64", 5)])
 def test_none_mode_reproduces_the_base_implementation(precision, seed):
-    # reference fits from upstream/main; the float32 one accepts an ELBO decrease within the relative tolerance
+    # reference fit recorded from upstream/main
     reference = json.loads((pathlib.Path(__file__).parent / "none_mode_reference.json").read_text())[precision]
 
     with jax.enable_x64(precision == "float64"):
