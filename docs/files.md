@@ -123,7 +123,7 @@ estimated effect size covariance matrix for each output credible set
 
 ## LD mismatch
 
-Summary-level fine-mapping with an LD-mismatch mode (`--ld-mismatch fixed` or `--ld-mismatch mle`) outputs a
+Summary-level fine-mapping with an LD-mismatch mode (`--ld-mismatch fixed` or `--ld-mismatch estimate`) outputs a
 `*.mismatch.tsv` file with the mismatch variance for each ancestry (see [LD mismatch](model.md#ld-mismatch)).
 Without an LD-mismatch mode, no file is written. The inferred denoised z scores are part of the
 [NumPy results](#numpy-results).
@@ -132,8 +132,8 @@ Without an LD-mismatch mode, no file is written. The inferred denoised z scores 
 |----|----|----|----|
 | trait | String | GeneABC | The trait, tissue, or gene name. |
 | ancestry | Integer | 1, 2 | The ancestry index, in the order of `--gwas`. |
-| mode | String | fixed, mle | The LD-mismatch mode used for the fit. |
-| mismatch_var | Float | 0.05 | The mismatch variance ($v_i$ in the [model](model.md#ld-mismatch)). With `mle`, the estimate; with `fixed`, the value in `--mismatch-var`. |
+| mode | String | fixed, estimate | The LD-mismatch mode used for the fit. |
+| mismatch_var | Float | 0.05 | The mismatch variance ($v_i$ in the [model](model.md#ld-mismatch)). With `estimate`, the estimate; with `fixed`, the value in `--mismatch-var`. |
 
 ## Heritability
 

@@ -22,10 +22,12 @@ from . import log
 
 __all__ = [
     "LD_MISMATCH_MODES",
+    "LD_MISMATCH_ALIASES",
     "MISMATCH_VAR_BOUNDS",
     "MismatchResult",
     "EigenLD",
     "LatentStats",
+    "resolve_mismatch_mode",
     "check_mismatch_args",
     "eigen_ld",
     "init_mismatch_var",
@@ -34,7 +36,10 @@ __all__ = [
     "em_update_mismatch_var",
 ]
 
-LD_MISMATCH_MODES = ("none", "fixed", "mle")
+LD_MISMATCH_MODES = ("none", "fixed", "estimate")
+
+# accepted alternative names for the modes
+LD_MISMATCH_ALIASES = {"mle": "estimate"}
 
 # lower and upper bound for the estimated mismatch variance; the upper bound stops it absorbing real signal
 MISMATCH_VAR_BOUNDS = (1e-4, 10.0)
@@ -44,7 +49,7 @@ class MismatchResult(NamedTuple):
     """Define the class for the LD-mismatch diagnostics of a summary-statistics fit.
 
     Attributes:
-        mode: The LD-mismatch mode used for the fit (``fixed`` or ``mle``).
+        mode: The LD-mismatch mode used for the fit (``fixed`` or ``estimate``).
         mismatch_var: The mismatch variance for each ancestry ($v_a$, length $k$).
         z_denoised: The inferred denoised z scores for each ancestry ($k \\times p$).
 
@@ -55,14 +60,32 @@ class MismatchResult(NamedTuple):
     z_denoised: Array
 
 
+def resolve_mismatch_mode(ld_mismatch: str) -> str:
+    """Return the canonical LD-mismatch mode, mapping aliases such as ``mle`` to ``estimate``.
+
+    Args:
+        ld_mismatch: The LD-mismatch mode or one of its aliases.
+
+    Returns:
+        `str`: The LD-mismatch mode, one of `LD_MISMATCH_MODES`.
+
+    """
+    mode = LD_MISMATCH_ALIASES.get(ld_mismatch, ld_mismatch)
+    if mode not in LD_MISMATCH_MODES:
+        raise ValueError(
+            f"The LD-mismatch mode ({ld_mismatch}) is invalid. Choose one of {', '.join(LD_MISMATCH_MODES)}."
+        )
+    return mode
+
+
 def check_mismatch_args(ld_mismatch: str, mismatch_var: Sequence[float] | None, n_pop: int) -> Array | None:
     """Validate the LD-mismatch arguments and return the mismatch variances as an array.
 
-    The variances must be finite and positive. In ``fixed`` mode they are used as given; in ``mle`` mode they
+    The variances must be finite and positive. In ``fixed`` mode they are used as given; in ``estimate`` mode they
     are optional initial values, clipped to `MISMATCH_VAR_BOUNDS` with a warning.
 
     Args:
-        ld_mismatch: The LD-mismatch mode, one of ``none``, ``fixed`` or ``mle``.
+        ld_mismatch: The LD-mismatch mode, one of ``none``, ``fixed`` or ``estimate`` (``mle`` is an alias).
         mismatch_var: The mismatch variance for each ancestry, or ``None``.
         n_pop: The number of ancestries.
 
@@ -70,10 +93,7 @@ def check_mismatch_args(ld_mismatch: str, mismatch_var: Sequence[float] | None, 
         `Array | None`: The mismatch variances ($k$), or ``None`` when none are given.
 
     """
-    if ld_mismatch not in LD_MISMATCH_MODES:
-        raise ValueError(
-            f"The LD-mismatch mode ({ld_mismatch}) is invalid. Choose one of {', '.join(LD_MISMATCH_MODES)}."
-        )
+    ld_mismatch = resolve_mismatch_mode(ld_mismatch)
 
     if mismatch_var is None:
         if ld_mismatch == "fixed":
@@ -81,7 +101,7 @@ def check_mismatch_args(ld_mismatch: str, mismatch_var: Sequence[float] | None, 
         return None
 
     if ld_mismatch == "none":
-        raise ValueError("Mismatch variances are only used when an LD-mismatch mode ('fixed' or 'mle') is set.")
+        raise ValueError("Mismatch variances are only used when an LD-mismatch mode ('fixed' or 'estimate') is set.")
 
     if len(mismatch_var) != n_pop:
         raise ValueError(

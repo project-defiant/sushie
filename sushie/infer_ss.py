@@ -79,9 +79,9 @@ def infer_sushie_ss(
         seed: The randomization seed for selecting SNPs in the credible set to compute purity. Default is $12345$.
         ld_mismatch: The LD-mismatch model for out-of-sample LD (see [model description](../model.md)).
             ``none`` treats the LD matrices as exact, ``fixed`` uses the given mismatch variances,
-            and ``mle`` estimates them. Default is ``none``.
+            and ``estimate`` estimates them (``mle`` is accepted as an alias). Default is ``none``.
         mismatch_var: The mismatch variance for each ancestry ($v_a$). Required for ``fixed``,
-            the initial value for ``mle``. Default is ``None``.
+            the initial value for ``estimate``. Default is ``None``.
 
     Returns:
         `SushieResult`: A SuShiE result object that contains prior (`Prior`),
@@ -195,6 +195,7 @@ def infer_sushie_ss(
 
     n_snps = lds[0].shape[0]
 
+    ld_mismatch = mismatch.resolve_mismatch_mode(ld_mismatch)
     mismatch_var_array = mismatch.check_mismatch_args(ld_mismatch, mismatch_var, n_pop)
     use_mismatch = ld_mismatch != "none"
     if use_mismatch and resid_var is not None:
@@ -343,7 +344,7 @@ def infer_sushie_ss(
             ns,
             eig,
             mismatch_vars,
-            ld_mismatch == "mle",
+            ld_mismatch == "estimate",
             priors,
             posteriors,
             prior_adjustor,
@@ -431,7 +432,7 @@ def infer_sushie_ss(
     mismatch_result = None
     if eig is not None and mismatch_vars is not None:
         upper = mismatch.MISMATCH_VAR_BOUNDS[1]
-        if ld_mismatch == "mle" and bool(jnp.any(mismatch_vars >= upper * (1 - 1e-3))):
+        if ld_mismatch == "estimate" and bool(jnp.any(mismatch_vars >= upper * (1 - 1e-3))):
             log.logger.warning(
                 f"The estimated LD-mismatch variance reached its upper bound ({upper}) for at least one ancestry."
                 + " The LD panel may not represent the GWAS sample at this locus."

@@ -871,6 +871,7 @@ def parameter_check_ss(
         )
 
     try:
+        args.ld_mismatch = mismatch.resolve_mismatch_mode(args.ld_mismatch)
         mismatch_var = mismatch.check_mismatch_args(args.ld_mismatch, args.mismatch_var, n_pop)
     except ValueError as err:
         raise ValueError(f"{err} Specify valid values using --ld-mismatch and --mismatch-var.") from err
@@ -2523,12 +2524,12 @@ def build_finemap_parser(subp):
     finemap.add_argument(
         "--ld-mismatch",
         default="none",
-        choices=mismatch.LD_MISMATCH_MODES,
+        choices=(*mismatch.LD_MISMATCH_MODES, *mismatch.LD_MISMATCH_ALIASES),
         type=str,
         help=_help(
             "The LD-mismatch model for summary-level fine-mapping with out-of-sample LD.",
             " 'none' treats the LD matrices as exact, 'fixed' uses the variances in --mismatch-var,",
-            " and 'mle' estimates them. Default is none.",
+            " and 'estimate' estimates them ('mle' is accepted as an alias). Default is none.",
         ),
     )
 
@@ -2539,8 +2540,8 @@ def build_finemap_parser(subp):
         type=float,
         help=_help(
             "The LD-mismatch variance for each ancestry. Required for '--ld-mismatch fixed',",
-            " the initial value for '--ld-mismatch mle'.",
-            " Values have to be positive. Use 'space' to separate ancestries if more than two.",
+            " the initial value for '--ld-mismatch estimate' (clipped to [0.0001, 10]).",
+            " Values have to be finite and positive. Use 'space' to separate ancestries if more than two.",
         ),
     )
 
