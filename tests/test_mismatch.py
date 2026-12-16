@@ -6,7 +6,7 @@ import pytest
 import jax
 import jax.numpy as jnp
 
-from sushie import cli, io, mismatch
+from sushie import cli, infer_ss, io, mismatch
 from sushie.infer import SushieResult
 from sushie.infer_ss import infer_sushie_ss
 from sushie.mismatch import MismatchResult
@@ -192,6 +192,39 @@ def test_mle_mode_keeps_the_elbo_non_decreasing():
 
     assert result.elbo_increase
     assert jnp.all(jnp.diff(result.elbo[1:]) >= -1e-6)
+
+
+@pytest.mark.parametrize("bad_elbo", [lambda e: e - 1.0, lambda e: e - 1e-6, lambda e: jnp.nan * e])
+def test_a_rejected_sweep_returns_the_last_accepted_state(monkeypatch, bad_elbo):
+    sweeps, variances = [], []
+    real_sweep, real_update = infer_ss._update_effects_ss, mismatch.update_mismatch_var
+
+    def sweep(*args):
+        priors, posteriors, elbo = real_sweep(*args)
+        if len(sweeps) == 2:
+            # a third sweep that lowers the ELBO and scrambles the effects
+            return priors, posteriors._replace(alpha=posteriors.alpha[:, ::-1]), bad_elbo(sweeps[-1][2])
+        sweeps.append((priors, posteriors, elbo))
+        return priors, posteriors, elbo
+
+    def update(*args):
+        variances.append(real_update(*args))
+        return variances[-1]
+
+    monkeypatch.setattr(infer_ss, "_update_effects_ss", sweep)
+    monkeypatch.setattr(mismatch, "update_mismatch_var", update)
+    result = _mismatched_fit(ld_mismatch="mle", min_tol=1e-12, no_reorder=True)
+
+    accepted_priors, accepted_posteriors, accepted_elbo = sweeps[-1]
+    assert not result.elbo_increase
+    assert result.elbo.shape == (3,)
+    assert result.elbo[-1] == accepted_elbo
+    assert jnp.array_equal(result.posteriors.alpha, accepted_posteriors.alpha)
+    assert jnp.array_equal(result.priors.effect_covar, accepted_priors.effect_covar)
+    # the second variance update was only used by the rejected sweep
+    assert len(variances) == 2
+    assert result.mismatch is not None
+    assert jnp.array_equal(result.mismatch.mismatch_var, variances[0])
 
 
 def test_fixed_mode_reports_the_given_variances_and_denoised_z():

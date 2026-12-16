@@ -339,15 +339,15 @@ def infer_sushie_ss(
         n_obs = ns
         log_det = jnp.zeros((n_pop, 1))
 
-    elbo_tracker = jnp.array([-jnp.inf])
+    # the ELBO of each accepted sweep; a sweep that lowers the ELBO is discarded with the variance it used
+    elbo_tracker = [-jnp.inf]
     elbo_increase = True
+    accepted_vars = mismatch_vars
     decimal_digit = len(str(min_tol)) - str(min_tol).find(".") - 1
     for o_iter in range(max_iter):
         log.logger.debug(f"Starting optimization iteration {o_iter + 1}.")
-        prev_priors = priors
-        prev_posteriors = posteriors
 
-        priors, posteriors, elbo_cur = _update_effects_ss(
+        new_priors, new_posteriors, elbo_cur = _update_effects_ss(
             Xtys,
             XtXs,
             yty,
@@ -359,23 +359,26 @@ def infer_sushie_ss(
             opt_v_func,
             use_mismatch,
         )
-        elbo_last = elbo_tracker[o_iter]
-        elbo_tracker = jnp.append(elbo_tracker, elbo_cur)
-        elbo_increase = bool(jnp.logical_or(elbo_cur >= elbo_last, jnp.isclose(elbo_cur, elbo_last, atol=1e-8)))
+        elbo_last = elbo_tracker[-1]
+        elbo_increase = bool(jnp.isfinite(elbo_cur) & (elbo_cur >= elbo_last - 1e-8))
 
         log.logger.debug(f"Iteration {o_iter + 1} finished.")
 
         if not elbo_increase:
             log.logger.warning(
                 f"Optimization finished after {o_iter + 1} iterations."
-                + f" ELBO decreased. Final ELBO score: {elbo_cur}. Return last iteration's results."
+                + f" ELBO {'decreased' if jnp.isfinite(elbo_cur) else 'is not finite'}: {elbo_cur}."
+                + f" Return the results of the last accepted iteration (ELBO {elbo_last})."
                 + " It can be precision issue,"
                 + " and adding 'import jax; jax.config.update('jax_enable_x64', True)' may fix it."
                 + " If this issue keeps rising for many genes, contact the developers."
             )
-            priors = prev_priors
-            posteriors = prev_posteriors
+            mismatch_vars = accepted_vars
             break
+
+        priors, posteriors = new_priors, new_posteriors
+        accepted_vars = mismatch_vars
+        elbo_tracker.append(elbo_cur)
 
         if jnp.abs(elbo_cur - elbo_last) < min_tol:
             log.logger.info(
@@ -396,6 +399,8 @@ def infer_sushie_ss(
             resid_sq = mismatch.expected_residual_sq(zs_array, ns, eig, posteriors.post_mean, posteriors.post_mean_sq)
             mismatch_vars = mismatch.update_mismatch_var(mismatch_vars, eig, resid_sq)
             Xtys, XtXs, yty, log_det = mismatch.collapsed_stats(zs_array, ns, eig, mismatch_vars)
+
+    elbo_tracker = jnp.array(elbo_tracker)
 
     l_order = jnp.arange(L)
     if not no_reorder:
