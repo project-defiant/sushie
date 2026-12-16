@@ -378,6 +378,72 @@ def test_cli_check_accepts_estimate_mode_without_variances():
     assert n_pop == 2
 
 
+def test_cli_rejects_mismatch_flags_without_summary():
+    args = argparse.Namespace(pheno=["pheno.tsv"], ld_mismatch="estimate", mismatch_var=None)
+
+    with pytest.raises(ValueError, match="--summary"):
+        cli.parameter_check(args)
+
+
+def test_cli_rejects_ld_adjust_with_a_mismatch_mode():
+    with pytest.raises(ValueError, match="--ld-adjust"):
+        cli.parameter_check_ss(_summary_args(ld_mismatch="estimate", ld_adjust=0.01))
+
+
+def _write_summary_inputs(tmp_path, ld):
+    """One-ancestry GWAS and LD files for the CLI summary-statistics path."""
+    n_snps = ld.shape[0]
+    snps = [f"rs{idx}" for idx in range(n_snps)]
+    pl.DataFrame(
+        {
+            "chrom": [1] * n_snps,
+            "snp": snps,
+            "pos": list(range(1, n_snps + 1)),
+            "a1": ["A"] * n_snps,
+            "a0": ["G"] * n_snps,
+            "z": [float(v) for v in jax.random.normal(jax.random.PRNGKey(0), (n_snps,))],
+        }
+    ).write_csv(tmp_path / "eur.gwas", separator="\t")
+    pl.DataFrame({snp: [float(v) for v in ld[:, idx]] for idx, snp in enumerate(snps)}).write_csv(
+        tmp_path / "eur.ld", separator="\t", float_precision=17
+    )
+
+
+def _cli_summary_data(tmp_path, *flags):
+    parser = cli.build_finemap_parser(argparse.ArgumentParser().add_subparsers())
+    args = parser.parse_args(
+        ["--summary", "--gwas", str(tmp_path / "eur.gwas"), "--ld", str(tmp_path / "eur.ld"), "--sample-size", "500"]
+        + list(flags)
+    )
+    _, pi, geno_path, geno_func, ld_file = cli.parameter_check_ss(args)
+    return cli.process_raw_ss(geno_path, geno_func, ld_file, pi, args)
+
+
+def test_cli_mismatch_path_keeps_rank_deficient_ld_at_full_precision(tmp_path):
+    ld = _ld_from_genotypes(n_ref=40, n_snps=60, decay=0.7, seed=21)
+    _write_summary_inputs(tmp_path, ld)
+
+    # rounding to four decimals makes this rank-deficient LD indefinite, so the standard path rejects it
+    with pytest.raises(ValueError, match="positive semi-definite"):
+        _cli_summary_data(tmp_path)
+
+    _, data = _cli_summary_data(tmp_path, "--ld-mismatch", "estimate")
+
+    assert jnp.allclose(data.lds[0], ld, rtol=0.0, atol=1e-12)
+
+
+def test_mismatch_fit_logs_the_smallest_ld_eigenvalue(sushie_log):
+    sushie_log.set_level("INFO", logger="sushie")
+    ld = jnp.array([[1.0, 1.02], [1.02, 1.0]])
+
+    infer_sushie_ss(
+        lds=[ld], zs=[jnp.array([1.0, 1.0])], ns=jnp.array([100.0]), L=1, min_snps=2, ld_mismatch="estimate"
+    )
+
+    assert "smallest LD eigenvalue -0.02" in sushie_log.text
+    assert "1 negative eigenvalues clipped" in sushie_log.text
+
+
 def test_mismatch_table_lists_each_ancestry_variance(tmp_path):
     result = _fit()._replace(
         mismatch=MismatchResult(

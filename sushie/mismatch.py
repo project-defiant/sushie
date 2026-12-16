@@ -131,11 +131,15 @@ class EigenLD(NamedTuple):
     Attributes:
         values: The eigenvalues, with negative values clipped to zero ($k \\times p$).
         vectors: The eigenvectors as columns ($k \\times p \\times p$).
+        min_value: The smallest eigenvalue before clipping ($k$).
+        n_clipped: The number of negative eigenvalues clipped to zero ($k$).
 
     """
 
     values: Array
     vectors: Array
+    min_value: Array
+    n_clipped: Array
 
 
 class LatentStats(NamedTuple):
@@ -171,7 +175,12 @@ def eigen_ld(lds: Array) -> EigenLD:
 
     """
     values, vectors = jnp.linalg.eigh(lds)
-    return EigenLD(values=jnp.clip(values, 0.0, None), vectors=vectors)
+    return EigenLD(
+        values=jnp.clip(values, 0.0, None),
+        vectors=vectors,
+        min_value=jnp.min(values, axis=1),
+        n_clipped=jnp.sum(values < 0, axis=1),
+    )
 
 
 def init_mismatch_var(zs: Array, eig: EigenLD, rel_tol: float = 1e-6, default: float = 1e-2) -> Array:

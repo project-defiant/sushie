@@ -336,6 +336,11 @@ def infer_sushie_ss(
     mismatch_vars: Array | None = None
     if use_mismatch:
         eig = mismatch.eigen_ld(lds_array)
+        for idx in range(n_pop):
+            log.logger.info(
+                f"Ancestry {idx + 1}: smallest LD eigenvalue {float(eig.min_value[idx]):.3g};"
+                + f" {int(eig.n_clipped[idx])} negative eigenvalues clipped to zero by the LD-mismatch model."
+            )
         mismatch_vars = mismatch.init_mismatch_var(zs_array, eig) if mismatch_var_array is None else mismatch_var_array
 
     if eig is not None and mismatch_vars is not None:
