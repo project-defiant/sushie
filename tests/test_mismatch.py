@@ -154,7 +154,7 @@ def test_collapsed_statistics_equal_the_generalised_least_squares_statistics(n_r
     n = 500.0
     sigma = ld + noise_var * jnp.eye(60)
 
-    stats = mismatch.collapsed_stats(z[None], jnp.array([[n]]), mismatch.eigen_ld(ld[None]), jnp.array([noise_var]))
+    stats = mismatch.collapsed_stats(jnp.array([[n]]), mismatch.eigen_ld(ld[None], z[None]), jnp.array([noise_var]))
 
     assert jnp.allclose(stats.Xtys[0], jnp.sqrt(n) * ld @ jnp.linalg.solve(sigma, z), atol=1e-8)
     assert jnp.allclose(stats.XtXs[0], n * ld @ jnp.linalg.solve(sigma, ld), atol=1e-8)
@@ -165,7 +165,7 @@ def test_collapsed_statistics_equal_the_generalised_least_squares_statistics(n_r
 def test_negative_ld_eigenvalues_are_clipped_to_zero():
     ld = jnp.array([[1.0, 1.02], [1.02, 1.0]])
 
-    eig = mismatch.eigen_ld(ld[None])
+    eig = mismatch.eigen_ld(ld[None], jnp.ones((1, 2)))
 
     assert jnp.all(eig.values >= 0)
 
@@ -177,7 +177,7 @@ def test_denoised_z_is_the_exact_conditional_mean_of_the_latent_z():
     n, v = 400.0, 0.2
     post_mean = effect[None, :, None]
 
-    denoised = mismatch.denoised_z(z[None], jnp.array([[n]]), mismatch.eigen_ld(ld[None]), jnp.array([v]), post_mean)
+    denoised = mismatch.denoised_z(jnp.array([[n]]), mismatch.eigen_ld(ld[None], z[None]), jnp.array([v]), post_mean)
 
     b_z = jnp.sqrt(n) * effect
     expected = ld @ b_z + ld @ jnp.linalg.solve(ld + v * jnp.eye(30), z - ld @ b_z)
@@ -191,7 +191,7 @@ def _variance_objective(var, eig, resid_sq):
 
 def test_variance_update_finds_the_better_of_two_local_maxima():
     # Q(v) has a local maximum near v = 0.0105 and the global one near v = 7.2
-    eig = mismatch.EigenLD(values=jnp.array([[0.0, 2.0]]), vectors=jnp.eye(2)[None])
+    eig = mismatch.EigenLD(values=jnp.array([[0.0, 2.0]]), vectors=jnp.eye(2)[None], projected_z=jnp.zeros((1, 2)))
     resid_sq = jnp.array([[0.01, 21.0]])
 
     updated = mismatch.update_mismatch_var(jnp.array([0.01]), eig, resid_sq)
@@ -206,7 +206,7 @@ def test_variance_update_finds_the_better_of_two_local_maxima():
 
 @pytest.mark.parametrize(("resid_sq", "expected"), [(1e-8, 1e-4), (1e3, 10.0)])
 def test_variance_update_stops_at_the_bounds(resid_sq, expected):
-    eig = mismatch.EigenLD(values=jnp.zeros((1, 3)), vectors=jnp.eye(3)[None])
+    eig = mismatch.EigenLD(values=jnp.zeros((1, 3)), vectors=jnp.eye(3)[None], projected_z=jnp.zeros((1, 3)))
 
     updated = mismatch.update_mismatch_var(jnp.array([1.0]), eig, jnp.full((1, 3), resid_sq))
 
@@ -214,11 +214,61 @@ def test_variance_update_stops_at_the_bounds(resid_sq, expected):
 
 
 def test_variance_update_keeps_the_current_value_when_nothing_improves_on_it():
-    eig = mismatch.EigenLD(values=jnp.zeros((1, 3)), vectors=jnp.eye(3)[None])
+    eig = mismatch.EigenLD(values=jnp.zeros((1, 3)), vectors=jnp.eye(3)[None], projected_z=jnp.zeros((1, 3)))
     # with no LD variance Q is maximised exactly at the mean squared residual
     updated = mismatch.update_mismatch_var(jnp.array([0.37]), eig, jnp.full((1, 3), 0.37))
 
     assert updated[0] == 0.37
+
+
+def test_denoised_z_keeps_precision_when_the_mismatch_variance_is_tiny():
+    # with z = 0 and R = I the denoised z is v / (1 + v) * b, about 1 here
+    v, b = 1e-10, 1e10
+    eig = mismatch.eigen_ld(jnp.eye(3)[None], jnp.zeros((1, 3)))
+    post_mean = jnp.zeros((1, 3, 1)).at[0, 0, 0].set(b)
+
+    denoised = mismatch.denoised_z(jnp.array([[1.0]]), eig, jnp.array([v]), post_mean)
+
+    assert jnp.allclose(denoised[0, 0], v * b / (1 + v), rtol=1e-12)
+
+
+def test_statistics_are_not_rebuilt_when_the_variance_does_not_change(monkeypatch):
+    calls = []
+    real_stats = mismatch.collapsed_stats
+
+    def stats(*args):
+        calls.append(args)
+        return real_stats(*args)
+
+    monkeypatch.setattr(mismatch, "collapsed_stats", stats)
+    monkeypatch.setattr(mismatch, "update_mismatch_var", lambda var, *_: var)
+    result = _fit(ld_mismatch="estimate", min_tol=1e-12)
+
+    assert result.elbo.shape[0] > 2
+    assert len(calls) == 1
+
+
+def test_mismatch_mode_warns_and_still_fits_in_float32(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(infer_ss.log.logger, "warning", warnings.append)
+
+    with jax.enable_x64(False):
+        result = _fit(ld_mismatch="estimate")
+
+    assert result.mismatch is not None
+    assert result.mismatch.mismatch_var.dtype == jnp.float32
+    assert bool(jnp.all(jnp.isfinite(result.mismatch.z_denoised)))
+    assert int(jnp.argmax(result.pip_all)) == 0
+    assert any("runs in float32" in m for m in warnings)
+
+
+def test_mismatch_mode_does_not_warn_in_float64(monkeypatch):
+    warnings = []
+    monkeypatch.setattr(infer_ss.log.logger, "warning", warnings.append)
+
+    _fit(ld_mismatch="estimate")
+
+    assert not any("runs in float" in m for m in warnings)
 
 
 def _mismatched_fit(**kwargs):

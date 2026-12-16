@@ -333,9 +333,15 @@ def infer_sushie_ss(
     eig: mismatch.EigenLD | None = None
     mismatch_vars: Array | None = None
     if use_mismatch:
-        eig = mismatch.eigen_ld(lds_array)
-        mismatch_vars = mismatch.init_mismatch_var(zs_array, eig) if mismatch_var_array is None else mismatch_var_array
-        Xtys, XtXs, yty, log_det = mismatch.collapsed_stats(zs_array, ns, eig, mismatch_vars)
+        if jnp.finfo(lds_array.dtype).bits < 64:
+            log.logger.warning(
+                f"The '{ld_mismatch}' LD-mismatch mode runs in {lds_array.dtype}. Directions with near-zero LD"
+                + " variance are sensitive to rounding; adding 'import jax; jax.config.update('jax_enable_x64', True)'"
+                + " runs it in 64-bit precision."
+            )
+        eig = mismatch.eigen_ld(lds_array, zs_array)
+        mismatch_vars = mismatch.init_mismatch_var(eig) if mismatch_var_array is None else mismatch_var_array
+        Xtys, XtXs, yty, log_det = mismatch.collapsed_stats(ns, eig, mismatch_vars)
         n_obs = jnp.full((n_pop, 1), float(n_snps))
     else:
         sigma2 = ns / (ns + zs_array**2)
@@ -402,9 +408,11 @@ def infer_sushie_ss(
 
         if ld_mismatch == "estimate" and eig is not None and mismatch_vars is not None:
             # coordinate ascent on the mismatch variances, then refresh the sufficient statistics
-            resid_sq = mismatch.expected_residual_sq(zs_array, ns, eig, posteriors.post_mean, posteriors.post_mean_sq)
-            mismatch_vars = mismatch.update_mismatch_var(mismatch_vars, eig, resid_sq)
-            Xtys, XtXs, yty, log_det = mismatch.collapsed_stats(zs_array, ns, eig, mismatch_vars)
+            resid_sq = mismatch.expected_residual_sq(ns, eig, posteriors.post_mean, posteriors.post_mean_sq)
+            new_vars = mismatch.update_mismatch_var(mismatch_vars, eig, resid_sq)
+            if not bool(jnp.array_equal(new_vars, mismatch_vars)):
+                mismatch_vars = new_vars
+                Xtys, XtXs, yty, log_det = mismatch.collapsed_stats(ns, eig, mismatch_vars)
 
     elbo_tracker = jnp.array(elbo_tracker)
 
@@ -439,7 +447,7 @@ def infer_sushie_ss(
         mismatch_result = mismatch.MismatchResult(
             mode=ld_mismatch,
             mismatch_var=mismatch_vars,
-            z_denoised=mismatch.denoised_z(zs_array, ns, eig, mismatch_vars, posteriors.post_mean),
+            z_denoised=mismatch.denoised_z(ns, eig, mismatch_vars, posteriors.post_mean),
         )
 
     log.logger.debug("Inference and credible set computation complete. Beginning to write results.")
