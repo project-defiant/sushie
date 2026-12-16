@@ -170,11 +170,50 @@ def test_latent_statistics_regress_the_latent_z_on_the_clipped_ld():
     n = 300.0
 
     stats = mismatch.latent_stats(z_latent[None], jnp.array([[n]]), eig)
+    gram = mismatch.ld_gram(jnp.array([[n]]), eig)
 
     clipped = jnp.einsum("pi,i,qi->pq", eig.vectors[0], eig.values[0], eig.vectors[0])
     assert jnp.allclose(stats.Xtys[0], jnp.sqrt(n) * z_latent, atol=1e-8)
-    assert jnp.allclose(stats.XtXs[0], n * clipped, atol=1e-8)
+    assert jnp.allclose(gram[0], n * clipped, atol=1e-8)
     assert jnp.allclose(stats.yty[0, 0], z_latent @ jnp.linalg.pinv(clipped, hermitian=True) @ z_latent, rtol=1e-6)
+
+
+def test_numerically_null_ld_eigenvalues_are_set_to_zero():
+    vectors = jnp.linalg.qr(jax.random.normal(jax.random.PRNGKey(15), (4, 4)))[0]
+    ld = vectors @ jnp.diag(jnp.array([2.0, 1.0, 0.5, 1e-9])) @ vectors.T
+
+    eig = mismatch.eigen_ld(ld[None])
+
+    # one rank convention: the 1e-9 direction is null for the mean, the Gram matrix and the quadratic form
+    assert int(jnp.sum(eig.values[0] == 0)) == 1
+    assert int(eig.n_clipped[0]) == 0
+
+
+def test_the_latent_fit_builds_the_gram_matrix_once(monkeypatch):
+    calls = []
+    gram = mismatch.ld_gram
+    monkeypatch.setattr(mismatch, "ld_gram", lambda *args: calls.append(1) or gram(*args))
+
+    result = _fit(ld_mismatch="estimate")
+
+    assert result.elbo.shape[0] - 1 == 5
+    assert len(calls) == 1
+
+
+def test_mismatch_fit_warns_in_32_bit_precision(sushie_log):
+    lds, zs, ns = _two_ancestry_inputs()
+
+    infer_sushie_ss(
+        lds=[ld.astype(jnp.float32) for ld in lds],
+        zs=[z.astype(jnp.float32) for z in zs],
+        ns=ns,
+        L=1,
+        min_snps=4,
+        max_iter=1,
+        ld_mismatch="estimate",
+    )
+
+    assert "32-bit precision" in sushie_log.text
 
 
 def test_em_step_sets_the_variance_to_the_expected_squared_noise():

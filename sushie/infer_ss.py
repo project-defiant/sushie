@@ -335,6 +335,11 @@ def infer_sushie_ss(
     eig: mismatch.EigenLD | None = None
     mismatch_vars: Array | None = None
     if use_mismatch:
+        if lds_array.dtype != jnp.float64 or zs_array.dtype != jnp.float64:
+            log.logger.warning(
+                "The LD-mismatch model is running in 32-bit precision, which can distort small LD eigenvalues."
+                + " Enable 64-bit precision with 'jax.config.update(\"jax_enable_x64\", True)'."
+            )
         eig = mismatch.eigen_ld(lds_array)
         for idx in range(n_pop):
             log.logger.info(
@@ -497,6 +502,7 @@ def _fit_latent(
     """
     n_pop, n_snps = zs.shape
     n_obs = jnp.full((n_pop, 1), float(n_snps))
+    XtXs = mismatch.ld_gram(ns, eig)
     elbo_tracker = jnp.array([-jnp.inf])
     prev_alpha = posteriors.alpha
     prev_latent = jnp.zeros_like(zs)
@@ -505,7 +511,7 @@ def _fit_latent(
         z_latent = mismatch.denoised_z(zs, ns, eig, mismatch_var, posteriors.post_mean)
         if estimate:
             mismatch_var = mismatch.em_update_mismatch_var(zs, z_latent, eig, mismatch_var)
-        Xtys, XtXs, yty = mismatch.latent_stats(z_latent, ns, eig)
+        Xtys, yty = mismatch.latent_stats(z_latent, ns, eig)
         priors, posteriors, objective = _update_effects_ss(
             Xtys,
             XtXs,

@@ -32,6 +32,7 @@ __all__ = [
     "eigen_ld",
     "init_mismatch_var",
     "denoised_z",
+    "ld_gram",
     "latent_stats",
     "em_update_mismatch_var",
 ]
@@ -129,7 +130,7 @@ class EigenLD(NamedTuple):
     """Define the class for the eigendecomposition of each ancestry's LD matrix.
 
     Attributes:
-        values: The eigenvalues, with negative values clipped to zero ($k \\times p$).
+        values: The eigenvalues, with negative and numerically zero values set to zero ($k \\times p$).
         vectors: The eigenvectors as columns ($k \\times p \\times p$).
         min_value: The smallest eigenvalue before clipping ($k$).
         n_clipped: The number of negative eigenvalues clipped to zero ($k$).
@@ -143,47 +144,48 @@ class EigenLD(NamedTuple):
 
 
 class LatentStats(NamedTuple):
-    """Define the class for the sufficient statistics of the latent z scores.
+    """Define the class for the latent-score sufficient statistics that change every iteration.
 
-    Under $\\tilde{z} \\sim N(\\sqrt{n} R \\beta, R)$ with unit residual variance, these replace SuShiE's
-    summary statistics for one effect sweep.
+    Under $\\tilde{z} \\sim N(\\sqrt{n} R \\beta, R)$ with unit residual variance, these and the Gram
+    matrix from `ld_gram` replace SuShiE's summary statistics for one effect sweep.
 
     Attributes:
         Xtys: $\\sqrt{n} \\tilde{z}$ for each ancestry ($k \\times p$).
-        XtXs: $n R$ with negative eigenvalues clipped, for each ancestry ($k \\times p \\times p$).
         yty: $\\tilde{z}^\\top R^{+} \\tilde{z}$ for each ancestry ($k \\times 1$).
 
     """
 
     Xtys: Array
-    XtXs: Array
     yty: Array
 
 
-@jax.jit
-def eigen_ld(lds: Array) -> EigenLD:
-    """Eigendecompose each ancestry's LD matrix and clip negative eigenvalues to zero.
+@partial(jax.jit, static_argnames=("rel_tol",))
+def eigen_ld(lds: Array, rel_tol: float = 1e-6) -> EigenLD:
+    """Eigendecompose each ancestry's LD matrix and set its negative and numerically zero eigenvalues to zero.
 
     Reference panels often give LD matrices that are not positive semi-definite; clipping removes the
-    directions with negative variance.
+    directions with negative variance. Eigenvalues at or below ``rel_tol`` times the largest one are also set
+    to zero, so the latent mean, the Gram matrix, the quadratic form and the EM step share one numerical rank.
 
     Args:
         lds: The LD matrices ($k \\times p \\times p$).
+        rel_tol: Eigenvalues at or below this fraction of the largest one count as zero.
 
     Returns:
-        `EigenLD`: The clipped eigenvalues and the eigenvectors.
+        `EigenLD`: The truncated eigenvalues, the eigenvectors and the clipping diagnostics.
 
     """
     values, vectors = jnp.linalg.eigh(lds)
+    positive = values > rel_tol * jnp.max(values, axis=1, keepdims=True)
     return EigenLD(
-        values=jnp.clip(values, 0.0, None),
+        values=jnp.where(positive, values, 0.0),
         vectors=vectors,
         min_value=jnp.min(values, axis=1),
         n_clipped=jnp.sum(values < 0, axis=1),
     )
 
 
-def init_mismatch_var(zs: Array, eig: EigenLD, rel_tol: float = 1e-6, default: float = 1e-2) -> Array:
+def init_mismatch_var(zs: Array, eig: EigenLD, default: float = 1e-2) -> Array:
     """Initial mismatch variance for each ancestry from the z-score mass outside the span of the LD.
 
     In directions where the LD has (numerically) zero variance, the model reduces to $w_i \\sim N(0, v)$,
@@ -193,7 +195,6 @@ def init_mismatch_var(zs: Array, eig: EigenLD, rel_tol: float = 1e-6, default: f
     Args:
         zs: The z scores ($k \\times p$).
         eig: The eigendecomposition of the LD matrices.
-        rel_tol: Eigenvalues at or below this fraction of the largest one count as zero.
         default: The initial value for ancestries without zero-variance directions.
 
     Returns:
@@ -201,7 +202,7 @@ def init_mismatch_var(zs: Array, eig: EigenLD, rel_tol: float = 1e-6, default: f
 
     """
     w = jnp.einsum("kpi,kp->ki", eig.vectors, zs)
-    null = eig.values <= rel_tol * jnp.max(eig.values, axis=1, keepdims=True)
+    null = eig.values == 0
     n_null = jnp.sum(null, axis=1)
     null_mean = jnp.sum(jnp.where(null, w**2, 0.0), axis=1) / jnp.maximum(n_null, 1)
     return jnp.clip(jnp.where(n_null > 0, null_mean, default), *MISMATCH_VAR_BOUNDS)
@@ -212,7 +213,8 @@ def denoised_z(zs: Array, ns: Array, eig: EigenLD, mismatch_var: Array, post_mea
     """Posterior mean of the latent in-sample z scores given the observed z scores and the fitted effects.
 
     With the z-scale effects $b = \\sqrt{n} E[\\beta]$, this is
-    $\\tilde{z} = R b + R (R + vI)^{-1} (\\hat{z} - R b)$, computed in the eigenbasis.
+    $\\tilde{z} = R b + R (R + vI)^{-1} (\\hat{z} - R b)$, computed in the eigenbasis as
+    $\\lambda_i / (\\lambda_i + v) \\, w_i + \\lambda_i v / (\\lambda_i + v) \\, (U^\\top b)_i$.
 
     Args:
         zs: The z scores ($k \\times p$).
@@ -227,33 +229,48 @@ def denoised_z(zs: Array, ns: Array, eig: EigenLD, mismatch_var: Array, post_mea
     """
     w = jnp.einsum("kpi,kp->ki", eig.vectors, zs)
     effect_proj = jnp.einsum("kpi,kp->ki", eig.vectors, jnp.sqrt(ns) * jnp.sum(post_mean, axis=0).T)
-    shrink = eig.values / (eig.values + mismatch_var[:, jnp.newaxis])
-    return jnp.einsum("kpi,ki->kp", eig.vectors, shrink * w + (1.0 - shrink) * eig.values * effect_proj)
+    var = mismatch_var[:, jnp.newaxis]
+    denom = eig.values + var
+    return jnp.einsum("kpi,ki->kp", eig.vectors, eig.values / denom * w + eig.values * var / denom * effect_proj)
 
 
-@partial(jax.jit, static_argnames=("rel_tol",))
-def latent_stats(z_latent: Array, ns: Array, eig: EigenLD, rel_tol: float = 1e-6) -> LatentStats:
-    """Compute the sufficient statistics of the latent z scores for one SuShiE effect sweep.
+@jax.jit
+def ld_gram(ns: Array, eig: EigenLD) -> Array:
+    """The Gram matrix $n R_{+}$ of the latent-score regression, from the truncated eigendecomposition.
 
-    The latent z scores lie in the span of the LD, so the pseudo-inverse of the clipped LD gives
+    It depends on neither the latent z scores nor the mismatch variance, so a fit builds it once.
+
+    Args:
+        ns: The sample size for each ancestry ($k \\times 1$).
+        eig: The eigendecomposition of the LD matrices.
+
+    Returns:
+        `Array`: $n R_{+}$ for each ancestry ($k \\times p \\times p$).
+
+    """
+    return ns[:, :, jnp.newaxis] * jnp.einsum("kpi,ki,kqi->kpq", eig.vectors, eig.values, eig.vectors)
+
+
+@jax.jit
+def latent_stats(z_latent: Array, ns: Array, eig: EigenLD) -> LatentStats:
+    """Compute the latent-score sufficient statistics for one SuShiE effect sweep.
+
+    The latent z scores lie in the span of the LD, so the pseudo-inverse of the truncated LD gives
     $y^\\top y$ and $X^\\top y$ reduces to $\\sqrt{n} \\tilde{z}$.
 
     Args:
         z_latent: The latent (denoised) z scores ($k \\times p$).
         ns: The sample size for each ancestry ($k \\times 1$).
         eig: The eigendecomposition of the LD matrices.
-        rel_tol: Eigenvalues at or below this fraction of the largest one count as zero.
 
     Returns:
         `LatentStats`: The sufficient statistics for each ancestry.
 
     """
-    values = eig.values
     w = jnp.einsum("kpi,kp->ki", eig.vectors, z_latent)
-    positive = values > rel_tol * jnp.max(values, axis=1, keepdims=True)
-    yty = jnp.sum(jnp.where(positive, w**2 / jnp.where(positive, values, 1.0), 0.0), axis=1, keepdims=True)
-    XtXs = ns[:, :, jnp.newaxis] * jnp.einsum("kpi,ki,kqi->kpq", eig.vectors, values, eig.vectors)
-    return LatentStats(Xtys=jnp.sqrt(ns) * z_latent, XtXs=XtXs, yty=yty)
+    positive = eig.values > 0
+    yty = jnp.sum(jnp.where(positive, w**2 / jnp.where(positive, eig.values, 1.0), 0.0), axis=1, keepdims=True)
+    return LatentStats(Xtys=jnp.sqrt(ns) * z_latent, yty=yty)
 
 
 @jax.jit
