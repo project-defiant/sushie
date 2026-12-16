@@ -287,13 +287,14 @@ def test_estimate_mode_keeps_iterating_until_the_variance_settles():
     assert jnp.allclose(result.mismatch.mismatch_var[0], 2.99, rtol=0.02)
 
 
-def test_estimate_mode_does_not_stop_while_the_variance_is_still_shrinking():
-    # with zero scores the EM step is v <- v / (1 + v): 1, 1/2, 1/3, ... towards the lower bound
-    result = _flat_fit(0.0, ld_mismatch="estimate", mismatch_var=[1.0], max_iter=50)
+def test_estimate_mode_stops_once_the_shrinking_variance_is_immaterial():
+    # with zero scores the EM step is v <- v / (1 + v): 1, 1/2, 1/3, ... towards the lower bound;
+    # alpha alone stopped at v = 1/3, and log v alone would drift to max_iter
+    result = _flat_fit(0.0, ld_mismatch="estimate", mismatch_var=[1.0])
 
     assert result.mismatch is not None
-    assert result.elbo.shape[0] - 1 == 50
-    assert jnp.allclose(result.mismatch.mismatch_var[0], 1.0 / 51.0, rtol=1e-6)
+    assert 2 < result.elbo.shape[0] - 1 < 200
+    assert float(result.mismatch.mismatch_var[0]) < 0.02
 
 
 def test_fixed_mode_reports_the_given_variances_and_denoised_z():

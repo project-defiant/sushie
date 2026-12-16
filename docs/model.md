@@ -71,7 +71,9 @@ panel is suitable.
 The `elbo` trace in the result of a mismatch fit is the effect-model objective evaluated at the posterior mean of
 the latent z scores. It leaves out the likelihood of the observed z scores and the uncertainty in the latent z
 scores, so it is not a bound on the likelihood of the data and need not increase. The fit stops when the effect
-assignments, the latent z scores and the mismatch variances have all stopped changing, or at `--max-iter`.
+assignments, the latent z scores and the mismatch variances have all stopped changing, or at `--max-iter`. A
+mismatch variance counts as settled when either its logarithm or its value changes by less than `--min-tol`, so a
+variance drifting slowly towards the lower bound does not keep the fit running.
 
 ## Reference
 

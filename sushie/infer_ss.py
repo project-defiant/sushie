@@ -492,7 +492,8 @@ def _fit_latent(
     3. Run one SuShiE effect sweep on the latent z scores with unit residual variance.
     4. Stop once the effect assignments (alpha), the latent z scores and the mismatch variances have all
        settled: the largest change in alpha, the largest change in the latent z scores relative to their
-       largest magnitude (floored at one), and the largest change in log variance are each below ``min_tol``.
+       largest magnitude (floored at one), and for each mismatch variance the smaller of its change in log
+       and its absolute change are each below ``min_tol``.
 
     The trace returned in place of the ELBO is the effect-model objective at the latent mean: the expected
     log-likelihood of $\\tilde{z} \\sim N(\\sqrt{n} R \\beta, R)$ with $\\tilde{z}$ held at its current
@@ -526,13 +527,22 @@ def _fit_latent(
         elbo_tracker = jnp.append(elbo_tracker, objective)
         alpha_change = float(jnp.max(jnp.abs(posteriors.alpha - prev_alpha)))
         latent_change = float(jnp.max(jnp.abs(z_latent - prev_latent)) / jnp.maximum(jnp.max(jnp.abs(z_latent)), 1.0))
-        var_change = float(jnp.max(jnp.abs(jnp.log(mismatch_var) - jnp.log(prev_var))))
+        # v has settled when either its log or its absolute value has stopped moving; the absolute test stops
+        # the slow EM drift towards the lower bound, where changes below min_tol on the z-score scale are immaterial
+        var_change = float(
+            jnp.max(
+                jnp.minimum(
+                    jnp.abs(jnp.log(mismatch_var) - jnp.log(prev_var)),
+                    jnp.abs(mismatch_var - prev_var),
+                )
+            )
+        )
         prev_alpha = posteriors.alpha
         prev_latent = z_latent
         if o_iter > 0 and max(alpha_change, latent_change, var_change) < min_tol:
             log.logger.info(
                 f"Optimization concludes after {o_iter + 1} iterations."
-                + " The largest changes in alpha, the latent z scores and log mismatch variance"
+                + " The changes in alpha, the latent z scores and the mismatch variance"
                 + f" are below the minimum tolerance threshold {min_tol}."
             )
             break
