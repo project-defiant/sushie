@@ -1,4 +1,5 @@
 import argparse
+import json
 import pathlib
 
 import numpy as np
@@ -271,10 +272,10 @@ def test_mismatch_mode_does_not_warn_in_float64(monkeypatch):
     assert not any("runs in float" in m for m in warnings)
 
 
-def _mismatched_fit(**kwargs):
-    ld = _ld_from_genotypes(n_ref=2000, n_snps=150, decay=0.6, seed=5)
+def _mismatched_fit(seed=5, **kwargs):
+    ld = _ld_from_genotypes(n_ref=2000, n_snps=150, decay=0.6, seed=seed)
     effect = jnp.zeros(150).at[40].set(0.1)
-    zs = [_z_scores(ld, effect, 5000.0, 0.5, seed) for seed in (6, 7)]
+    zs = [_z_scores(ld, effect, 5000.0, 0.5, z_seed) for z_seed in (seed + 1, seed + 2)]
     return infer_sushie_ss(lds=[ld, ld], zs=zs, ns=jnp.array([5000.0, 5000.0]), L=3, min_snps=100, **kwargs)
 
 
@@ -325,6 +326,49 @@ def test_a_rejected_sweep_returns_the_last_accepted_state(monkeypatch, bad_elbo)
     assert len(variances) == 2
     assert result.mismatch is not None
     assert jnp.array_equal(result.mismatch.mismatch_var, variances[0])
+
+
+@pytest.mark.parametrize(("precision", "seed"), [("float64", 5), ("float32", 14)])
+def test_none_mode_reproduces_the_base_implementation(precision, seed):
+    # reference fits from upstream/main; the float32 one accepts an ELBO decrease within the relative tolerance
+    reference = json.loads((pathlib.Path(__file__).parent / "none_mode_reference.json").read_text())[precision]
+
+    with jax.enable_x64(precision == "float64"):
+        result = _mismatched_fit(seed=seed)
+
+    tol = 1e-12 if precision == "float64" else 1e-6
+    assert result.elbo.dtype == precision
+    assert result.elbo_increase == reference["increase"]
+    assert result.elbo.shape[0] - 1 == len(reference["elbo"])
+    assert jnp.allclose(result.elbo[1:], jnp.array(reference["elbo"]), rtol=tol, atol=0)
+    assert jnp.allclose(result.pip_all, jnp.array(reference["pip"]), rtol=0, atol=tol)
+
+
+@pytest.mark.parametrize(("drop", "accepted"), [(1e-3, True), (1.0, False)])
+def test_none_mode_keeps_the_original_tolerance_and_trace(monkeypatch, drop, accepted):
+    sweeps = []
+    real_sweep = infer_ss._update_effects_ss
+
+    def sweep(*args):
+        priors, posteriors, elbo = real_sweep(*args)
+        if len(sweeps) == 2:
+            # isclose's relative tolerance (1e-5 of an ELBO near -1.4e4) accepts a drop of 1e-3, not of 1
+            elbo = sweeps[-1][2] - drop
+            posteriors = posteriors._replace(alpha=posteriors.alpha[:, ::-1])
+        sweeps.append((priors, posteriors, elbo))
+        return priors, posteriors, elbo
+
+    monkeypatch.setattr(infer_ss, "_update_effects_ss", sweep)
+    result = _mismatched_fit(min_tol=1e-12, no_reorder=True)
+
+    assert result.elbo_increase == accepted
+    # the third ELBO is in the trace either way
+    assert result.elbo[3] == sweeps[2][2]
+    if not accepted:
+        assert result.elbo.shape == (4,)
+        assert jnp.array_equal(result.posteriors.alpha, sweeps[1][1].alpha)
+    else:
+        assert result.elbo.shape[0] > 4
 
 
 def test_fixed_mode_reports_the_given_variances_and_denoised_z():

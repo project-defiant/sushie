@@ -349,9 +349,10 @@ def infer_sushie_ss(
         XtXs = ns[:, :, jnp.newaxis] * lds_array
         yty = ns
         n_obs = ns
-        log_det = jnp.zeros((n_pop, 1))
+        log_det = None
 
-    # the ELBO of each accepted sweep; a sweep that lowers the ELBO is discarded with the variance it used
+    # under an LD-mismatch mode the trace holds the ELBO of each accepted sweep, and a sweep that lowers the
+    # ELBO is discarded with the variance it used; without one, the original tolerance and trace are kept
     elbo_tracker = [-jnp.inf]
     elbo_increase = True
     accepted_vars = mismatch_vars
@@ -372,7 +373,10 @@ def infer_sushie_ss(
             use_mismatch,
         )
         elbo_last = elbo_tracker[-1]
-        elbo_increase = bool(jnp.isfinite(elbo_cur) & (elbo_cur >= elbo_last - 1e-8))
+        if use_mismatch:
+            elbo_increase = bool(jnp.isfinite(elbo_cur) & (elbo_cur >= elbo_last - 1e-8))
+        else:
+            elbo_increase = bool(jnp.logical_or(elbo_cur >= elbo_last, jnp.isclose(elbo_cur, elbo_last, atol=1e-8)))
 
         log.logger.debug(f"Iteration {o_iter + 1} finished.")
 
@@ -386,6 +390,8 @@ def infer_sushie_ss(
                 + " If this issue keeps rising for many genes, contact the developers."
             )
             mismatch_vars = accepted_vars
+            if not use_mismatch:
+                elbo_tracker.append(elbo_cur)
             break
 
         priors, posteriors = new_priors, new_posteriors
@@ -473,7 +479,7 @@ def _update_effects_ss(
     XtXs: Array,
     yty: Array,
     n_obs: Array,
-    log_det: Array,
+    log_det: Array | None,
     priors: infer.Prior,
     posteriors: infer.Posterior,
     prior_adjustor: infer._PriorAdjustor,
@@ -573,13 +579,15 @@ def _eloglike_ss(
     XtXs: Array,
     yty: Array,
     n_obs: Array,
-    log_det: Array,
+    log_det: Array | None,
     beta: Array,
     beta_sq: Array,
     sigma_sq: Array,
 ) -> Array:
-    # n_obs is N (standard) or p (LD mismatch); log_det is log|R + vI| under LD mismatch, otherwise zero
-    norm_term = -(0.5 * n_obs) * jnp.log(2 * jnp.pi * sigma_sq) - 0.5 * log_det
+    # n_obs is N (standard) or p (LD mismatch); log_det is log|R + vI| under LD mismatch, otherwise None
+    norm_term = -(0.5 * n_obs) * jnp.log(2 * jnp.pi * sigma_sq)
+    if log_det is not None:
+        norm_term = norm_term - 0.5 * log_det
     quad_term = -(0.5 / sigma_sq) * _erss_ss(Xtys, XtXs, yty, beta, beta_sq)[:, jnp.newaxis]
     return norm_term + quad_term
 
