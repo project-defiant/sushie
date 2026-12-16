@@ -45,7 +45,7 @@ $$
 
 where $b_i$ is the effect vector on the z-score scale. Setting $v_i = 0$ recovers the standard summary-level model.
 The shared causal indicators $\gamma_l$ and the effect-size covariance $C_l$ are unchanged, so $\rho$ is still
-estimated across ancestries. The mismatch variances are given per ancestry (`fixed`) or estimated (`mle`), and each
+estimated across ancestries. The mismatch variances are given per ancestry (`fixed`) or estimated (`estimate`), and each
 fit reports them together with the inferred denoised z scores (see [LD-mismatch output](files.md#ld-mismatch)).
 
 ## Reference

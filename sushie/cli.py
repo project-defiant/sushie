@@ -2521,11 +2521,11 @@ def build_finemap_parser(subp):
         "--ld-mismatch",
         default="none",
         choices=mismatch.LD_MISMATCH_MODES,
-        type=str,
+        type=mismatch.resolve_mode,
         help=_help(
             "The LD-mismatch model for summary-level fine-mapping with out-of-sample LD.",
             " 'none' treats the LD matrices as exact, 'fixed' uses the variances in --mismatch-var,",
-            " and 'mle' estimates them. Default is none.",
+            " and 'estimate' estimates them ('mle' is accepted as an alias). Default is none.",
         ),
     )
 
@@ -2536,7 +2536,7 @@ def build_finemap_parser(subp):
         type=float,
         help=_help(
             "The LD-mismatch variance for each ancestry. Required for '--ld-mismatch fixed',",
-            " the initial value for '--ld-mismatch mle'.",
+            " the initial value for '--ld-mismatch estimate'.",
             " Values have to be positive. Use 'space' to separate ancestries if more than two.",
         ),
     )

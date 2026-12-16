@@ -26,6 +26,7 @@ __all__ = [
     "MismatchResult",
     "EigenLD",
     "CollapsedStats",
+    "resolve_mode",
     "check_mismatch_args",
     "eigen_ld",
     "collapsed_stats",
@@ -35,7 +36,10 @@ __all__ = [
     "denoised_z",
 ]
 
-LD_MISMATCH_MODES = ("none", "fixed", "mle")
+LD_MISMATCH_MODES = ("none", "fixed", "estimate")
+
+# earlier names accepted for the LD-mismatch modes
+_MODE_ALIASES = {"mle": "estimate"}
 
 # lower and upper bound for the estimated mismatch variance; the upper bound stops it absorbing real signal
 MISMATCH_VAR_BOUNDS = (1e-4, 10.0)
@@ -45,7 +49,7 @@ class MismatchResult(NamedTuple):
     """Define the class for the LD-mismatch diagnostics of a summary-statistics fit.
 
     Attributes:
-        mode: The LD-mismatch mode used for the fit (``fixed`` or ``mle``).
+        mode: The LD-mismatch mode used for the fit (``fixed`` or ``estimate``).
         mismatch_var: The mismatch variance for each ancestry ($v_a$, length $k$).
         z_denoised: The inferred denoised z scores for each ancestry ($k \\times p$).
 
@@ -56,21 +60,36 @@ class MismatchResult(NamedTuple):
     z_denoised: Array
 
 
-def check_mismatch_args(ld_mismatch: str, mismatch_var: Sequence[float] | None, n_pop: int) -> Array | None:
-    """Validate the LD-mismatch arguments and return the mismatch variances as an array.
+def resolve_mode(ld_mismatch: str) -> str:
+    """Map an accepted alias of an LD-mismatch mode (``mle`` for ``estimate``) to the mode's name.
 
-    In ``fixed`` mode the variances are used as given; in ``mle`` mode they are optional initial values,
+    Args:
+        ld_mismatch: The LD-mismatch mode or one of its aliases.
+
+    Returns:
+        `str`: The name of the mode; anything else is returned unchanged.
+
+    """
+    return _MODE_ALIASES.get(ld_mismatch, ld_mismatch)
+
+
+def check_mismatch_args(ld_mismatch: str, mismatch_var: Sequence[float] | None, n_pop: int) -> tuple[str, Array | None]:
+    """Validate the LD-mismatch arguments and return the mode and the mismatch variances as an array.
+
+    In ``fixed`` mode the variances are used as given; in ``estimate`` mode they are optional initial values,
     clipped to `MISMATCH_VAR_BOUNDS`.
 
     Args:
-        ld_mismatch: The LD-mismatch mode, one of ``none``, ``fixed`` or ``mle``.
+        ld_mismatch: The LD-mismatch mode, one of ``none``, ``fixed`` or ``estimate`` (alias ``mle``).
         mismatch_var: The mismatch variance for each ancestry, or ``None``.
         n_pop: The number of ancestries.
 
     Returns:
-        `Array | None`: The mismatch variances ($k$), or ``None`` when none are given.
+        `tuple[str, Array | None]`: The name of the mode and the mismatch variances ($k$),
+        or ``None`` when none are given.
 
     """
+    ld_mismatch = resolve_mode(ld_mismatch)
     if ld_mismatch not in LD_MISMATCH_MODES:
         raise ValueError(
             f"The LD-mismatch mode ({ld_mismatch}) is invalid. Choose one of {', '.join(LD_MISMATCH_MODES)}."
@@ -79,10 +98,10 @@ def check_mismatch_args(ld_mismatch: str, mismatch_var: Sequence[float] | None, 
     if mismatch_var is None:
         if ld_mismatch == "fixed":
             raise ValueError("The 'fixed' LD-mismatch mode requires the mismatch variance for each ancestry.")
-        return None
+        return ld_mismatch, None
 
     if ld_mismatch == "none":
-        raise ValueError("Mismatch variances are only used when an LD-mismatch mode ('fixed' or 'mle') is set.")
+        raise ValueError("Mismatch variances are only used when an LD-mismatch mode ('fixed' or 'estimate') is set.")
 
     if len(mismatch_var) != n_pop:
         raise ValueError(
@@ -94,14 +113,14 @@ def check_mismatch_args(ld_mismatch: str, mismatch_var: Sequence[float] | None, 
         raise ValueError(f"The mismatch variances ({list(mismatch_var)}) must be positive and finite.")
 
     lower, upper = MISMATCH_VAR_BOUNDS
-    if ld_mismatch == "mle" and bool(jnp.any((mismatch_var_array < lower) | (mismatch_var_array > upper))):
+    if ld_mismatch == "estimate" and bool(jnp.any((mismatch_var_array < lower) | (mismatch_var_array > upper))):
         log.logger.warning(
             f"The initial mismatch variances ({list(mismatch_var)}) lie outside the search interval"
             + f" [{lower}, {upper}] and are clipped to it."
         )
         mismatch_var_array = jnp.clip(mismatch_var_array, lower, upper)
 
-    return mismatch_var_array
+    return ld_mismatch, mismatch_var_array
 
 
 class EigenLD(NamedTuple):

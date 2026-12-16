@@ -52,6 +52,15 @@ def test_result_still_builds_from_the_ten_positional_fields():
     assert rebuilt.mismatch is None
 
 
+def test_mle_is_an_alias_for_the_estimate_mode():
+    alias = _fit(ld_mismatch="mle")
+    estimate = _fit(ld_mismatch="estimate")
+
+    assert alias.mismatch is not None
+    assert alias.mismatch.mode == "estimate"
+    assert jnp.array_equal(alias.mismatch.mismatch_var, estimate.mismatch.mismatch_var)
+
+
 def test_unknown_mismatch_mode_is_rejected():
     with pytest.raises(ValueError, match="LD-mismatch mode"):
         _fit(ld_mismatch="grid")
@@ -67,7 +76,7 @@ def test_mismatch_variances_with_the_wrong_ancestry_count_are_rejected():
         _fit(ld_mismatch="fixed", mismatch_var=[0.1])
 
 
-@pytest.mark.parametrize("mode", ["fixed", "mle"])
+@pytest.mark.parametrize("mode", ["fixed", "estimate"])
 @pytest.mark.parametrize("bad", [0.0, -0.1, float("nan"), float("inf")])
 def test_non_positive_or_non_finite_mismatch_variances_are_rejected(mode, bad):
     with pytest.raises(ValueError, match="must be positive and finite"):
@@ -79,7 +88,7 @@ def test_initial_variances_outside_the_search_interval_are_clipped(monkeypatch, 
     warnings = []
     monkeypatch.setattr(mismatch.log.logger, "warning", warnings.append)
 
-    variances = mismatch.check_mismatch_args("mle", [initial, 0.5], n_pop=2)
+    _, variances = mismatch.check_mismatch_args("estimate", [initial, 0.5], n_pop=2)
 
     assert variances is not None
     assert jnp.allclose(variances, jnp.array([clipped, 0.5]))
@@ -88,7 +97,7 @@ def test_initial_variances_outside_the_search_interval_are_clipped(monkeypatch, 
 
 
 def test_fixed_variances_outside_the_search_interval_are_used_as_given():
-    variances = mismatch.check_mismatch_args("fixed", [1e-9, 24.0], n_pop=2)
+    _, variances = mismatch.check_mismatch_args("fixed", [1e-9, 24.0], n_pop=2)
 
     assert variances is not None
     assert jnp.allclose(variances, jnp.array([1e-9, 24.0]))
@@ -217,17 +226,17 @@ def _mismatched_fit(**kwargs):
     return infer_sushie_ss(lds=[ld, ld], zs=zs, ns=jnp.array([5000.0, 5000.0]), L=3, min_snps=100, **kwargs)
 
 
-def test_mle_mode_estimates_the_simulated_mismatch_variance():
-    result = _mismatched_fit(ld_mismatch="mle")
+def test_estimate_mode_estimates_the_simulated_mismatch_variance():
+    result = _mismatched_fit(ld_mismatch="estimate")
 
     assert result.mismatch is not None
-    assert result.mismatch.mode == "mle"
+    assert result.mismatch.mode == "estimate"
     assert result.mismatch.mismatch_var.shape == (2,)
     assert jnp.all((result.mismatch.mismatch_var > 0.3) & (result.mismatch.mismatch_var < 0.8))
 
 
-def test_mle_mode_keeps_the_elbo_non_decreasing():
-    result = _mismatched_fit(ld_mismatch="mle")
+def test_estimate_mode_keeps_the_elbo_non_decreasing():
+    result = _mismatched_fit(ld_mismatch="estimate")
 
     assert result.elbo_increase
     assert jnp.all(jnp.diff(result.elbo[1:]) >= -1e-6)
@@ -252,7 +261,7 @@ def test_a_rejected_sweep_returns_the_last_accepted_state(monkeypatch, bad_elbo)
 
     monkeypatch.setattr(infer_ss, "_update_effects_ss", sweep)
     monkeypatch.setattr(mismatch, "update_mismatch_var", update)
-    result = _mismatched_fit(ld_mismatch="mle", min_tol=1e-12, no_reorder=True)
+    result = _mismatched_fit(ld_mismatch="estimate", min_tol=1e-12, no_reorder=True)
 
     accepted_priors, accepted_posteriors, accepted_elbo = sweeps[-1]
     assert not result.elbo_increase
@@ -276,13 +285,13 @@ def test_fixed_mode_reports_the_given_variances_and_denoised_z():
 
 
 def test_mismatch_mode_keeps_the_residual_variance_at_one():
-    result = _mismatched_fit(ld_mismatch="mle")
+    result = _mismatched_fit(ld_mismatch="estimate")
 
     assert jnp.allclose(result.priors.resid_var, 1.0)
 
 
 def test_mismatch_mode_finds_the_planted_causal_variant():
-    result = _mismatched_fit(ld_mismatch="mle")
+    result = _mismatched_fit(ld_mismatch="estimate")
 
     assert int(jnp.argmax(result.pip_all)) == 40
     assert result.cs.height > 0
@@ -347,6 +356,13 @@ def test_cli_parser_reads_mode_and_per_ancestry_variances():
     assert args.mismatch_var == [0.1, 0.2]
 
 
+def test_cli_parser_accepts_mle_as_an_alias_for_estimate():
+    parser = cli.build_finemap_parser(argparse.ArgumentParser().add_subparsers())
+
+    assert parser.parse_args(["--summary", "--ld-mismatch", "mle"]).ld_mismatch == "estimate"
+    assert parser.parse_args(["--summary", "--ld-mismatch", "estimate"]).ld_mismatch == "estimate"
+
+
 def test_cli_parser_rejects_an_unknown_mismatch_mode():
     parser = cli.build_finemap_parser(argparse.ArgumentParser().add_subparsers())
 
@@ -365,7 +381,7 @@ def test_cli_check_rejects_variances_for_the_wrong_ancestry_count():
 
 
 def test_cli_check_accepts_mle_mode_without_variances():
-    n_pop, *_ = cli.parameter_check_ss(_summary_args(ld_mismatch="mle"))
+    n_pop, *_ = cli.parameter_check_ss(_summary_args(ld_mismatch="estimate"))
 
     assert n_pop == 2
 
@@ -373,7 +389,7 @@ def test_cli_check_accepts_mle_mode_without_variances():
 def test_mismatch_table_lists_each_ancestry_variance(tmp_path):
     result = _fit()._replace(
         mismatch=MismatchResult(
-            mode="mle",
+            mode="estimate",
             mismatch_var=jnp.array([0.05, 0.4]),
             z_denoised=jnp.zeros((2, 4)),
         )
@@ -383,8 +399,8 @@ def test_mismatch_table_lists_each_ancestry_variance(tmp_path):
 
     assert table is not None
     assert table.to_dicts() == [
-        {"trait": "trait", "ancestry": 1, "mode": "mle", "mismatch_var": 0.05},
-        {"trait": "trait", "ancestry": 2, "mode": "mle", "mismatch_var": 0.4},
+        {"trait": "trait", "ancestry": 1, "mode": "estimate", "mismatch_var": 0.05},
+        {"trait": "trait", "ancestry": 2, "mode": "estimate", "mismatch_var": 0.4},
     ]
     assert pl.read_csv(tmp_path / "out.sushie.mismatch.tsv", separator="\t").height == 2
 
@@ -408,9 +424,9 @@ def test_no_mismatch_table_is_written_without_a_mismatch_model(tmp_path):
     assert not (tmp_path / "out.sushie.mismatch.tsv").exists()
 
 
-def test_mle_mode_removes_the_spurious_signal_that_mismatch_noise_creates():
+def test_estimate_mode_removes_the_spurious_signal_that_mismatch_noise_creates():
     standard = _mismatched_fit()
-    robust = _mismatched_fit(ld_mismatch="mle")
+    robust = _mismatched_fit(ld_mismatch="estimate")
     non_causal = jnp.arange(150) != 40
 
     # variant 144 is unlinked to the causal variant 40 (AR(1) decay 0.6 over 104 positions)
