@@ -17,6 +17,7 @@ from jax import Array, lax, nn, random
 from jax.typing import ArrayLike
 
 from . import log, utils
+from .mismatch import MismatchResult
 
 
 __all__ = [
@@ -83,12 +84,15 @@ class SushieResult(NamedTuple):
         cs: The credible sets output after filtering on purity.
         alphas: The full credible sets before filtering on purity.
         sample_size: The sample size for each ancestry in the inference.
-        elbo: The final ELBO.
+        elbo: The ELBO at each iteration. Under an LD-mismatch mode it is the effect-model objective
+            at the latent mean, which is not a bound on the data likelihood.
         elbo_increase: A boolean to indicate whether ELBO increases during the optimizations.
         l_order: The original order that SuShiE infers. For example, if L=3 and it is 0,2,1,
             then the original SuShiE's second effect (0-based index 1) is now third,
             and the original SuShiE's third effect (0-based index 2) is now second
             after sorting use Frobenius norm.
+        mismatch: The LD-mismatch diagnostics (`MismatchResult`) of a summary-statistics fit
+            with an LD-mismatch mode, otherwise ``None``.
 
     """
 
@@ -102,6 +106,7 @@ class SushieResult(NamedTuple):
     elbo: Array
     elbo_increase: bool
     l_order: Array
+    mismatch: MismatchResult | None = None
 
 
 class _PriorAdjustor(NamedTuple):
